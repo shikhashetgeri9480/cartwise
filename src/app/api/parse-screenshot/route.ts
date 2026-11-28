@@ -21,12 +21,85 @@ const VALID_SORTS = new Set<SortOption>([
 
 export const maxDuration = 30;
 
-// Free-tier Gemini Vision models (tried in order if a model alias is unavailable or throttled)
-const GEMINI_MODELS = [
+// Fallback list if model discovery fails; dynamically discovered models take priority
+const FALLBACK_GEMINI_MODELS = [
   "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
-  "gemini-2.0-flash",
+  "gemini-flash-latest",
 ];
+
+let cachedDiscoveredModels: { models: string[]; expiresAt: number } | null =
+  null;
+
+/**
+ * Queries the Gemini API for active Flash models available to this API key
+ * so screenshot extraction never breaks when older model versions are retired.
+ */
+async function resolveCandidateModels(apiKey: string): Promise<string[]> {
+  if (cachedDiscoveredModels && Date.now() < cachedDiscoveredModels.expiresAt) {
+    return cachedDiscoveredModels.models;
+  }
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+    );
+    if (res.ok) {
+      const json = (await res.json()) as {
+        models?: Array<{
+          name?: string;
+          supportedGenerationMethods?: string[];
+        }>;
+      };
+
+      const discovered = (json.models ?? [])
+        .filter((m) => {
+          const name = (m.name ?? "").toLowerCase();
+          const methods = m.supportedGenerationMethods ?? [];
+          return (
+            methods.includes("generateContent") &&
+            name.includes("gemini") &&
+            name.includes("flash") &&
+            !name.includes("tts") &&
+            !name.includes("audio") &&
+            !name.includes("image") &&
+            !name.includes("live") &&
+            !name.includes("embedding") &&
+            !name.includes("1.5") &&
+            !name.includes("2.0")
+          );
+        })
+        .map((m) => (m.name ?? "").replace(/^models\//, ""))
+        .filter(Boolean);
+
+      if (discovered.length > 0) {
+        // Prefer stable/non-preview Flash models and higher version numbers first
+        discovered.sort((a, b) => {
+          const aPreview = a.includes("preview") || a.includes("exp") ? 1 : 0;
+          const bPreview = b.includes("preview") || b.includes("exp") ? 1 : 0;
+          if (aPreview !== bPreview) return aPreview - bPreview;
+          const aLite = a.includes("lite") ? 1 : 0;
+          const bLite = b.includes("lite") ? 1 : 0;
+          if (aLite !== bLite) return aLite - bLite;
+          return b.localeCompare(a);
+        });
+
+        const unique = Array.from(
+          new Set([...discovered.slice(0, 4), ...FALLBACK_GEMINI_MODELS])
+        );
+        cachedDiscoveredModels = {
+          models: unique,
+          expiresAt: Date.now() + 10 * 60 * 1000,
+        };
+        return unique;
+      }
+    }
+  } catch {
+    // fall through to static fallback list
+  }
+
+  return FALLBACK_GEMINI_MODELS;
+}
 
 interface UploadedScreenshot {
   dataUrl: string;
@@ -100,17 +173,10 @@ async function extractFromImageWithGemini(
   ].join("\n");
 
   let lastError = "Gemini API request failed";
+  const candidateModels = await resolveCandidateModels(apiKey);
 
-  for (const model of GEMINI_MODELS) {
+  for (const model of candidateModels) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    const generationConfig: Record<string, unknown> = {
-      temperature: 0.1,
-      responseMimeType: "application/json",
-    };
-    if (model.startsWith("gemini-2.5")) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
 
     const res = await fetch(endpoint, {
       method: "POST",
@@ -129,14 +195,17 @@ async function extractFromImageWithGemini(
             ],
           },
         ],
-        generationConfig,
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: "application/json",
+        },
       }),
     });
 
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
       lastError = `Gemini (${model}) returned ${res.status}: ${errText.slice(0, 180)}`;
-      // Retry next fallback model on 404 (not found), 429 (rate limit), or 503 (overloaded)
+      // Retry next candidate model on 404 (not found), 429 (rate limit), or 503 (overloaded)
       if (res.status === 404 || res.status === 429 || res.status === 503) {
         continue;
       }

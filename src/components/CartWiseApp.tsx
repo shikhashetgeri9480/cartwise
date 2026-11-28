@@ -1247,7 +1247,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
 
         {/* Results Section */}
         <section ref={resultsSectionRef} className="mt-6 scroll-mt-20">
-          {error && (
+          {error && sourceMode !== "screenshot" && (
             <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
               {error}
             </div>
