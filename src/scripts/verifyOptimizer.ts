@@ -214,6 +214,42 @@ function runTests() {
   assert.equal(ranked[0].name, "Nandini Slim Skimmed Milk");
   assert.equal(ranked[0].packLabel, "500 ml");
 
+  // 3c. Variant-conflict guard: "Goodlife Toned Milk" must NEVER merge with "Goodlife Slim Skimmed Milk"
+  const variantConflictItems: RawLiveListing[] = [
+    {
+      platform: "blinkit",
+      rawTitle: "Nandini Goodlife Toned Milk",
+      packText: "500 ml",
+      sellingPrice: 41,
+      inStock: true,
+    },
+    {
+      platform: "zepto",
+      rawTitle: "Nandini Goodlife Slim Skimmed Milk UHT (Tetra Pack)",
+      packText: "500 ml",
+      sellingPrice: 42,
+      inStock: true,
+    },
+    {
+      platform: "blinkit",
+      rawTitle: "Nandini Goodlife Slim Skimmed Milk",
+      packText: "500 ml",
+      sellingPrice: 44,
+      inStock: true,
+    },
+  ];
+  const guarded = matchLiveListings(
+    variantConflictItems,
+    "relevance",
+    false,
+    "slim milk skimmed 500ml"
+  );
+  assert.equal(guarded.length, 2, "Toned milk and Slim Skimmed milk must remain separate clusters");
+  assert.equal(guarded[0].name.toLowerCase().includes("slim"), true);
+  assert.equal(Object.keys(guarded[0].listings).length, 2, "Slim Skimmed should match across Blinkit + Zepto");
+  assert.equal(guarded[0].bestPlatform, "zepto");
+  assert.equal(guarded[0].bestPrice, 42);
+
   // 4. Fee calculation (small cart + delivery + handling vs free delivery)
   const smallFees = calculatePlatformFees(60, TEST_FEES.blinkit);
   assert.equal(smallFees.totalFees, 49);

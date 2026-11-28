@@ -24,7 +24,6 @@
     const bodyText = (document.body?.innerText || "").toLowerCase();
     const titleText = (document.title || "").toLowerCase();
 
-    // Detect human-verification / access gates without attempting to bypass them
     if (
       titleText.includes("just a moment") ||
       titleText.includes("attention required") ||
@@ -38,7 +37,6 @@
       };
     }
 
-    // Detect empty location / address gate (only when no product prices / ADD buttons are rendered)
     if (
       !hasVisibleRupeeOrPriceSignal(bodyText) &&
       (bodyText.includes("select your location") ||
@@ -96,25 +94,23 @@
   /**
    * Extracts exact sellingPrice and MRP from a product card while strictly ignoring
    * promo badges ("SAVE ₹5", "₹10 OFF") and unit-price labels ("₹5.40 / 100ml").
+   * Also supports Swiggy Instamart where ₹ is rendered via SVG or CSS pseudo-elements.
    */
-  function parsePricesFromCard(card) {
+  function parsePricesFromCard(card, platform) {
     const sellingCandidates = [];
     const mrpCandidates = [];
 
-    // Strategy 1: Inspect explicit price data-testid / aria-label / leaf price nodes
     const nodes = card.querySelectorAll(
-      '[data-testid*="price"], [aria-label*="₹"], [aria-label*="price" i], s, del, span, div, p'
+      '[data-testid*="price"], [aria-label*="₹"], [aria-label*="price" i], [aria-label*="rupee" i], s, del, span, div, p'
     );
 
     for (const node of nodes) {
-      // Skip containers with many children so we inspect leaf-ish price nodes
       if (node.children.length > 2) continue;
 
       const text = (node.innerText || "").trim();
       const aria = (node.getAttribute("aria-label") || "").trim();
       const testId = (node.getAttribute("data-testid") || "").toLowerCase();
 
-      // Ignore promo/discount/unit-price snippets
       const combinedLower = `${text} ${aria}`.toLowerCase();
       if (
         /\b(save|off|cashback|free|above|min|per|\/\s*\d|100\s*g|100\s*ml|kg|ltr|ml|gm|mins?)\b/.test(
@@ -126,17 +122,15 @@
 
       let value = null;
 
-      // Exact "₹27" or "₹ 72.50" leaf text
       if (/^₹\s*\d{1,5}(?:\.\d{1,2})?$/.test(text)) {
         value = parseCleanRupeeNumber(text);
       } else if (
-        // Swiggy Instamart often puts just "27" inside data-testid="item-offer-price" or uses ::before "₹"
         (testId.includes("price") || hasRupeePseudo(node)) &&
         /^\d{1,5}(?:\.\d{1,2})?$/.test(text)
       ) {
         value = parseCleanRupeeNumber(text);
       } else if (aria) {
-        const ariaMatch = aria.match(/₹\s*(\d{1,5}(?:\.\d{1,2})?)/);
+        const ariaMatch = aria.match(/(?:₹|rs\.?|rupees?)\s*(\d{1,5}(?:\.\d{1,2})?)/i);
         if (ariaMatch) {
           value = parseCleanRupeeNumber(ariaMatch[1]);
         }
@@ -165,7 +159,7 @@
       };
     }
 
-    // Strategy 2: Line-by-line fallback filtering out SAVE/OFF/unit-price lines
+    // Strategy 2: Line-by-line ₹ fallback
     const lines = (card.innerText || "")
       .split("\n")
       .map((l) => l.trim())
@@ -190,12 +184,35 @@
       }
     }
 
-    if (fallbackPrices.length === 0) return null;
-    const unique = Array.from(new Set(fallbackPrices));
-    return {
-      sellingPrice: Math.min(...unique),
-      mrp: Math.max(...unique),
-    };
+    if (fallbackPrices.length > 0) {
+      const unique = Array.from(new Set(fallbackPrices));
+      return {
+        sellingPrice: Math.min(...unique),
+        mrp: Math.max(...unique),
+      };
+    }
+
+    // Strategy 3 (Swiggy Instamart SVG-rupee fallback): standalone integers near bottom of card
+    if (platform === "instamart") {
+      const standaloneNums = [];
+      for (const line of lines) {
+        if (/^\d{2,4}$/.test(line)) {
+          const val = parseInt(line, 10);
+          if (val >= 10 && val <= 9999) {
+            standaloneNums.push(val);
+          }
+        }
+      }
+      if (standaloneNums.length > 0) {
+        const unique = Array.from(new Set(standaloneNums));
+        return {
+          sellingPrice: Math.min(...unique),
+          mrp: Math.max(...unique),
+        };
+      }
+    }
+
+    return null;
   }
 
   function extractPackText(lines) {
@@ -229,7 +246,7 @@
     if (/^(save\s+)?₹?\d+%?\s*off$/i.test(trimmed)) return true;
     if (/^save\s+₹?\d+/i.test(trimmed)) return true;
     if (
-      /^(add|notify|notify me|out of stock|sold out|currently unavailable|best seller|bestseller|ad|sponsored|options|view all|\+\d+\s*options?)$/i.test(
+      /^(add|notify|notify me|out of stock|sold out|currently unavailable|best seller|bestseller|ad|sponsored|options|view all|\+\d+\s*options?|more options)$/i.test(
         trimmed
       )
     ) {
@@ -242,17 +259,21 @@
       return true;
     }
     if (/^[0-9.,₹\s()/-]+$/.test(trimmed)) return true;
-    if (/^\d+(?:\.\d+)?\s*\(\d+[k+]?\)$/i.test(trimmed)) return true; // ratings like 4.5 (1.2k)
+    if (/^\d+(?:\.\d+)?\s*\(\d+[k+]?\)$/i.test(trimmed)) return true;
     return false;
   }
 
   function pickTitle(lines, el) {
-    // Check explicit Swiggy/Zepto/Blinkit title containers first
     const titleNode = el.querySelector(
       '[data-testid="item-name"], [data-testid="product-card-name"], h3, h4, h5'
     );
     const explicit = titleNode?.innerText?.trim();
-    if (explicit && explicit.length >= 4 && explicit.length <= 120 && !isNoiseLine(explicit)) {
+    if (
+      explicit &&
+      explicit.length >= 4 &&
+      explicit.length <= 120 &&
+      !isNoiseLine(explicit)
+    ) {
       return explicit;
     }
 
@@ -288,8 +309,51 @@
     if (text.length < 12 || text.length > 650) return false;
     if (text.includes("₹")) return true;
     if (node.querySelector('[data-testid*="price"]')) return true;
-    if (/\bADD\b/.test(text) && /\b\d{2,4}\b/.test(text)) return true;
+    if (/\badd\b/i.test(text) && /\b\d{2,4}\b/.test(text)) return true;
     return false;
+  }
+
+  /**
+   * Walks upward from every visible "ADD" / "NOTIFY" button to locate its enclosing product card.
+   * Works reliably on Swiggy Instamart even when classnames change or ₹ is rendered as an SVG.
+   */
+  function findCardsViaAddButtons() {
+    const found = new Set();
+    const clickables = document.querySelectorAll(
+      'button, [role="button"], [data-testid*="add" i]'
+    );
+
+    for (const btn of clickables) {
+      if (btn.closest("header, nav, footer")) continue;
+      const text = (btn.innerText || "").trim();
+      const aria = (btn.getAttribute("aria-label") || "").trim();
+      const isAddControl =
+        /^(add|\+|notify|notify me|out of stock)$/i.test(text) ||
+        /^add\b/i.test(aria);
+      if (!isAddControl) continue;
+
+      let parent = btn.parentElement;
+      for (let depth = 0; depth < 7 && parent; depth++) {
+        const rect = parent.getBoundingClientRect();
+        const hasImg = Boolean(parent.querySelector("img"));
+        const pText = (parent.innerText || "").trim();
+        if (
+          hasImg &&
+          pText.length >= 12 &&
+          pText.length <= 550 &&
+          rect.width >= 110 &&
+          rect.width <= 460 &&
+          rect.height >= 120 &&
+          rect.height <= 560
+        ) {
+          found.add(parent);
+          break;
+        }
+        parent = parent.parentElement;
+      }
+    }
+
+    return Array.from(found);
   }
 
   function findCandidateCards(platform) {
@@ -325,7 +389,14 @@
       });
     }
 
-    // Resilient structural fallback (works even if classnames/testids change, including Swiggy Instamart)
+    // Strategy 2: Walk upward from ADD buttons (especially effective for Swiggy Instamart)
+    if (collected.size < 3) {
+      for (const card of findCardsViaAddButtons()) {
+        collected.add(card);
+      }
+    }
+
+    // Strategy 3: General structural card fallback
     if (collected.size < 3) {
       const allNodes = document.querySelectorAll("a, article, div, li");
       for (const node of allNodes) {
@@ -345,7 +416,6 @@
       }
     }
 
-    // Remove ancestor wrappers that contain smaller candidate cards
     const list = Array.from(collected);
     return list.filter(
       (node) => !list.some((other) => other !== node && node.contains(other))
@@ -392,7 +462,7 @@
         .map((l) => l.trim())
         .filter(Boolean);
 
-      const priceInfo = parsePricesFromCard(card);
+      const priceInfo = parsePricesFromCard(card, platform);
       if (!priceInfo) continue;
 
       const rawTitle = pickTitle(lines, card);
@@ -430,6 +500,15 @@
       platform,
       listings,
       pageUrl: window.location.href,
+      debug:
+        listings.length === 0
+          ? {
+              title: document.title,
+              candidateCards: cards.length,
+              rupeeCount: ((document.body?.innerText || "").match(/₹/g) || [])
+                .length,
+            }
+          : undefined,
     };
   }
 

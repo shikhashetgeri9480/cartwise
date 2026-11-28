@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CartWise Live Price Companion",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Reads visible grocery prices from your own Blinkit, Zepto, and Swiggy Instamart Chrome tabs and compares them in CartWise.",
   "permissions": ["tabs", "scripting", "storage"],
   "host_permissions": [

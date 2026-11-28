@@ -154,6 +154,9 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
     }
 
     const listings = Array.isArray(extracted?.listings) ? extracted.listings : [];
+    const debugHint = extracted?.debug
+      ? ` (page: "${extracted.debug.title || "untitled"}", cards: ${extracted.debug.candidateCards}, ₹ symbols: ${extracted.debug.rupeeCount})`
+      : "";
     return {
       listings,
       report: {
@@ -163,7 +166,7 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
         resultCount: listings.length,
         errorMessage:
           listings.length === 0
-            ? `No visible product cards detected on ${platform}. Try opening ${platform} in Chrome to confirm your delivery location.`
+            ? `No visible product cards detected on ${platform}${debugHint}. Try unchecking Auto-close search tabs or clicking Capture Open Tabs.`
             : undefined,
       },
     };

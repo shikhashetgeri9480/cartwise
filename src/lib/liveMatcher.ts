@@ -282,6 +282,106 @@ function tokenSimilarity(a: string[], b: string[]): number {
   return 0.45 * jaccard + 0.55 * dice;
 }
 
+const VARIANT_CONFLICT_GROUPS: string[][] = [
+  // Dairy fat / milk variants — mutually exclusive!
+  [
+    "skimmed",
+    "slim",
+    "toned",
+    "double",
+    "full",
+    "gold",
+    "taaza",
+    "shubham",
+    "samruddhi",
+    "special",
+    "buffalo",
+    "cow",
+    "a2",
+    "lactose",
+    "badam",
+    "chocolate",
+    "strawberry",
+    "vanilla",
+    "buttermilk",
+    "curd",
+    "dahi",
+  ],
+  // Salted vs unsalted / garlic / herb
+  ["salted", "unsalted", "garlic", "herb"],
+  // Cooking oil bases
+  ["sunflower", "mustard", "groundnut", "olive", "soyabean", "soya", "sesame", "gingelly", "coconut", "canola", "ricebran"],
+  // Dal / lentil types
+  ["toor", "arhar", "moong", "masoor", "urad", "chana", "rajma", "kabuli"],
+  // Atta / flour variants
+  ["multigrain", "chakki", "select", "sharbat", "sharbati", "besan", "maida", "sooji", "rava", "ragi", "jowar", "bajra"],
+  // Egg / bread / rice color or variety
+  ["brown", "white", "country", "kadaknath", "quail", "basmati", "sona", "kolam", "ponni", "idli"],
+  // Sugar / diet variants
+  ["zero", "diet", "unsweetened", "sweetened", "sugarfree"],
+];
+
+// Synonyms within the same product variant (e.g., "slim" and "skimmed" often appear together)
+const EQUIVALENT_VARIANT_MAP: Record<string, string> = {
+  slim: "skimmed",
+  skim: "skimmed",
+  arhar: "toor",
+  soya: "soyabean",
+  rava: "sooji",
+};
+
+function normalizeVariantToken(tok: string): string {
+  return EQUIVALENT_VARIANT_MAP[tok] ?? tok;
+}
+
+/**
+ * Returns true if two listings represent mutually exclusive product variants
+ * (e.g., "Nandini Goodlife Toned Milk" vs "Nandini Goodlife Slim Skimmed Milk").
+ */
+export function hasVariantConflict(tokensA: string[], tokensB: string[]): boolean {
+  const normA = new Set(tokensA.map(normalizeVariantToken));
+  const normB = new Set(tokensB.map(normalizeVariantToken));
+
+  for (const group of VARIANT_CONFLICT_GROUPS) {
+    const inA = new Set<string>();
+    const inB = new Set<string>();
+
+    for (const rawTerm of group) {
+      const term = normalizeVariantToken(rawTerm);
+      if (normA.has(term)) inA.add(term);
+      if (normB.has(term)) inB.add(term);
+    }
+
+    // If either product specifies variant tags from this group, they must share at least one
+    // AND must not introduce conflicting distinct tags (e.g., A has "toned", B has "skimmed").
+    if (inA.size > 0 && inB.size > 0) {
+      const sameSet =
+        inA.size === inB.size && [...inA].every((t) => inB.has(t));
+      if (!sameSet) return true;
+    } else if (inA.size > 0 || inB.size > 0) {
+      // One explicitly specifies a specialty variant (e.g., "skimmed" or "multigrain") and the other doesn't
+      const present = inA.size > 0 ? inA : inB;
+      if (
+        present.has("skimmed") ||
+        present.has("gold") ||
+        present.has("double") ||
+        present.has("buffalo") ||
+        present.has("a2") ||
+        present.has("lactose") ||
+        present.has("unsalted") ||
+        present.has("multigrain") ||
+        present.has("zero") ||
+        present.has("diet") ||
+        present.has("brown")
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 function arePacksCompatible(a: ParsedPack, b: ParsedPack): boolean {
   if (a.baseType !== b.baseType) {
     // Allow matching when one side fell back to default 1 pc (missing size label)
@@ -459,6 +559,7 @@ export function matchLiveListings(
       // Compare against all members in the cluster and take strongest match
       for (const member of cluster.members.values()) {
         if (!arePacksCompatible(candidate.pack, member.pack)) continue;
+        if (hasVariantConflict(candidate.tokens, member.tokens)) continue;
 
         let score = tokenSimilarity(candidate.tokens, member.tokens);
         const sameBrand =
@@ -467,10 +568,10 @@ export function matchLiveListings(
           candidate.pack.baseType === member.pack.baseType &&
           candidate.pack.baseAmount === member.pack.baseAmount;
 
-        if (sameBrand) score += 0.12;
-        if (exactPack && candidate.pack.baseType !== "count") score += 0.08;
+        if (sameBrand) score += 0.1;
+        if (exactPack && candidate.pack.baseType !== "count") score += 0.06;
 
-        if (score >= 0.52 && score > bestScore) {
+        if (score >= 0.62 && score > bestScore) {
           bestScore = score;
           bestCluster = cluster;
         }
@@ -528,10 +629,16 @@ export function matchLiveListings(
         ? highest.sellingPrice - best.sellingPrice
         : 0;
 
-    // Prefer the shortest clean display title among matched members
-    const cleanRep = [...allMembers].sort(
-      (a, b) => a.rawTitle.length - b.rawTitle.length
-    )[0];
+    // Prefer the title that best matches the user's query (falling back to cleanest length)
+    const queryToks = tokenizeTitle(query);
+    const cleanRep = [...allMembers].sort((a, b) => {
+      if (queryToks.length > 0) {
+        const aScore = tokenSimilarity(tokenizeTitle(a.rawTitle), queryToks);
+        const bScore = tokenSimilarity(tokenizeTitle(b.rawTitle), queryToks);
+        if (Math.abs(bScore - aScore) > 0.05) return bScore - aScore;
+      }
+      return a.rawTitle.length - b.rawTitle.length;
+    })[0];
 
     products.push({
       canonicalId: cluster.canonicalId,
