@@ -2,14 +2,21 @@
 
 const PLATFORM_SEARCH_URLS = {
   blinkit: (q) => `https://blinkit.com/s/?q=${encodeURIComponent(q)}`,
-  zepto: (q) => `https://www.zeptonow.com/search?query=${encodeURIComponent(q)}`,
+  zepto: (q) => `https://www.zepto.com/search?query=${encodeURIComponent(q)}`,
   instamart: (q) =>
     `https://www.swiggy.com/instamart/search?custom_back=true&query=${encodeURIComponent(q)}`,
 };
 
 const PLATFORM_URL_PATTERNS = {
   blinkit: ["https://blinkit.com/*", "https://*.blinkit.com/*"],
-  zepto: ["https://www.zeptonow.com/*", "https://zeptonow.com/*"],
+  zepto: [
+    "https://www.zepto.com/*",
+    "https://zepto.com/*",
+    "https://*.zepto.com/*",
+    "https://www.zeptonow.com/*",
+    "https://zeptonow.com/*",
+    "https://*.zeptonow.com/*",
+  ],
   instamart: ["https://www.swiggy.com/instamart*"],
 };
 

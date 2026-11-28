@@ -606,6 +606,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
                     aria-selected={sourceMode === "mock"}
                     onClick={() => {
                       setSourceMode("mock");
+                      if (sort === "relevance") setSort("lowest-price");
                       setError(null);
                     }}
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
@@ -623,6 +624,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
                     aria-selected={sourceMode === "live"}
                     onClick={() => {
                       setSourceMode("live");
+                      setSort("relevance");
                       setError(null);
                       pingExtension();
                     }}
@@ -926,6 +928,9 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
                   onChange={(e) => setSort(e.target.value as SortOption)}
                   className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 focus:border-emerald-500 focus:outline-none"
                 >
+                  {sourceMode === "live" && (
+                    <option value="relevance">Sort: Best Match</option>
+                  )}
                   <option value="lowest-price">Sort: Lowest Price</option>
                   <option value="highest-savings">Sort: Highest Savings</option>
                   <option value="fastest-eta">Sort: Fastest Delivery</option>

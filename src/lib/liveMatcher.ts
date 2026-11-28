@@ -318,14 +318,64 @@ interface MatchCluster {
   members: Map<PlatformId, NormalizedCandidate>;
 }
 
+function computeQueryRelevance(product: ComparedProduct, query: string): number {
+  const trimmed = query.trim();
+  if (!trimmed) return 0;
+
+  const queryTokens = tokenizeTitle(trimmed);
+  const queryPack = parsePackQuantity(trimmed);
+  const hasExplicitQueryPack =
+    queryPack.baseType !== "count" || /\b\d+\s*(?:pc|pcs|piece|pieces|pack|dozen)\b/i.test(trimmed);
+
+  // Combine canonical name + all platform raw titles for matching
+  const allTitles = [
+    product.name,
+    ...Object.values(product.listings)
+      .filter((l): l is PlatformListing => Boolean(l))
+      .map((l) => l.rawTitle),
+  ].join(" ");
+  const productTokens = new Set(tokenizeTitle(allTitles));
+  const lowerTitle = allTitles.toLowerCase();
+
+  let matchedTokens = 0;
+  for (const tok of queryTokens) {
+    if (productTokens.has(tok) || lowerTitle.includes(tok)) {
+      matchedTokens++;
+    }
+  }
+
+  const tokenCoverage =
+    queryTokens.length > 0 ? matchedTokens / queryTokens.length : 0;
+
+  // Check if pack size requested in query (e.g. "500ml") matches this product's pack
+  let packBonus = 0;
+  if (hasExplicitQueryPack) {
+    const productPack = parsePackQuantity(product.packLabel);
+    if (
+      productPack.baseType === queryPack.baseType &&
+      productPack.baseAmount === queryPack.baseAmount
+    ) {
+      packBonus = 0.35;
+    } else if (productPack.baseType === queryPack.baseType) {
+      packBonus = -0.1; // slightly penalize wrong size (e.g. 1L when user asked 500ml)
+    }
+  }
+
+  const platformCount = Object.keys(product.listings).length;
+  const multiAppBonus = platformCount >= 2 ? 0.15 * (platformCount - 1) : 0;
+
+  return tokenCoverage + packBonus + multiAppBonus;
+}
+
 /**
  * Normalizes and fuzzily groups live raw listings from Blinkit, Zepto, and Swiggy Instamart
  * into unified ComparedProduct objects.
  */
 export function matchLiveListings(
   rawListings: RawLiveListing[],
-  sort: SortOption = "lowest-price",
-  inStockOnly = false
+  sort: SortOption = "relevance",
+  inStockOnly = false,
+  query = ""
 ): ComparedProduct[] {
   const candidates: NormalizedCandidate[] = rawListings
     .filter(
@@ -504,10 +554,23 @@ export function matchLiveListings(
     });
   }
 
-  // Always prioritize multi-platform matched products first, then apply requested sort
+  const relevanceScores = new Map(
+    products.map((p) => [p.canonicalId, computeQueryRelevance(p, query)])
+  );
+
   products.sort((a, b) => {
+    const aRel = relevanceScores.get(a.canonicalId) ?? 0;
+    const bRel = relevanceScores.get(b.canonicalId) ?? 0;
     const aCount = Object.keys(a.listings).length;
     const bCount = Object.keys(b.listings).length;
+
+    if (sort === "relevance") {
+      if (Math.abs(bRel - aRel) > 0.05) return bRel - aRel;
+      if (aCount !== bCount) return bCount - aCount;
+      return (a.bestPrice ?? Infinity) - (b.bestPrice ?? Infinity);
+    }
+
+    // For explicit price/ETA/savings sorts, still prioritize multi-platform matches first
     if (aCount !== bCount) return bCount - aCount;
 
     switch (sort) {

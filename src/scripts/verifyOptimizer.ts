@@ -173,13 +173,46 @@ function runTests() {
     },
   ];
 
-  const matchedLive = matchLiveListings(messyLive);
+  const matchedLive = matchLiveListings(messyLive, "lowest-price");
   assert.equal(matchedLive.length, 2, "1L/1000ml across 3 apps should cluster together; 500ml stays separate");
   const milk1LCluster = matchedLive[0];
   assert.equal(Object.keys(milk1LCluster.listings).length, 3);
   assert.equal(milk1LCluster.bestPlatform, "zepto");
   assert.equal(milk1LCluster.bestPrice, 69);
   assert.equal(milk1LCluster.savings, 4);
+
+  // 3b. Query relevance ranking keeps exact match at #1 even when unrelated items are cheaper
+  const relevanceItems: RawLiveListing[] = [
+    {
+      platform: "blinkit",
+      rawTitle: "Nandini Toned Milk",
+      packText: "500 ml",
+      sellingPrice: 27,
+      inStock: true,
+    },
+    {
+      platform: "blinkit",
+      rawTitle: "Nandini Slim Skimmed Milk",
+      packText: "500 ml",
+      sellingPrice: 44,
+      inStock: true,
+    },
+    {
+      platform: "blinkit",
+      rawTitle: "Nandini Slim Skimmed Milk",
+      packText: "1 ltr",
+      sellingPrice: 83,
+      inStock: true,
+    },
+  ];
+  const ranked = matchLiveListings(
+    relevanceItems,
+    "relevance",
+    false,
+    "slim milk skimmed 500ml"
+  );
+  assert.equal(ranked[0].name, "Nandini Slim Skimmed Milk");
+  assert.equal(ranked[0].packLabel, "500 ml");
 
   // 4. Fee calculation (small cart + delivery + handling vs free delivery)
   const smallFees = calculatePlatformFees(60, TEST_FEES.blinkit);

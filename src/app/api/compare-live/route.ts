@@ -13,6 +13,7 @@ import type {
 
 const VALID_PLATFORMS = new Set<PlatformId>(["blinkit", "zepto", "instamart"]);
 const VALID_SORTS = new Set<SortOption>([
+  "relevance",
   "lowest-price",
   "highest-savings",
   "fastest-eta",
@@ -36,7 +37,7 @@ export async function POST(request: NextRequest) {
       typeof body.pincode === "string" ? body.pincode : "560034"
     );
     const sort: SortOption =
-      body.sort && VALID_SORTS.has(body.sort) ? body.sort : "lowest-price";
+      body.sort && VALID_SORTS.has(body.sort) ? body.sort : "relevance";
     const inStockOnly = Boolean(body.inStockOnly);
 
     const rawListings = Array.isArray(body.rawListings)
@@ -46,7 +47,7 @@ export async function POST(request: NextRequest) {
         )
       : [];
 
-    const products = matchLiveListings(rawListings, sort, inStockOnly);
+    const products = matchLiveListings(rawListings, sort, inStockOnly, query);
 
     const adapters = getPlatformAdapters(PLATFORM_ORDER);
     const reportMap = new Map(

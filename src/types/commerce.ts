@@ -102,7 +102,12 @@ export interface PlatformAdapter {
   getFeePolicy(location: LocationContext): FeePolicy;
 }
 
-export type SortOption = "lowest-price" | "highest-savings" | "fastest-eta" | "best-unit-price";
+export type SortOption =
+  | "relevance"
+  | "lowest-price"
+  | "highest-savings"
+  | "fastest-eta"
+  | "best-unit-price";
 
 export interface CartItemInput {
   canonicalId: string;
