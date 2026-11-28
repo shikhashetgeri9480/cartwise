@@ -46,7 +46,7 @@ export const PLATFORM_META: Record<PlatformId, PlatformMeta> = {
     shortName: "Instamart",
     tagline: "Instant groceries by Swiggy",
     websiteUrl: "https://www.swiggy.com/instamart",
-    searchUrlTemplate: "https://www.swiggy.com/instamart/search?custom_back=true&query={query}",
+    searchUrlTemplate: "https://www.swiggy.com/instamart/search?query={query}",
     dotColor: "bg-orange-500",
     badgeBg: "bg-orange-50",
     badgeText: "text-orange-900",

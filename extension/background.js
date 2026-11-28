@@ -3,8 +3,9 @@
 const PLATFORM_SEARCH_URLS = {
   blinkit: (q) => `https://blinkit.com/s/?q=${encodeURIComponent(q)}`,
   zepto: (q) => `https://www.zepto.com/search?query=${encodeURIComponent(q)}`,
-  instamart: (q) =>
-    `https://www.swiggy.com/instamart/search?custom_back=true&query=${encodeURIComponent(q)}`,
+  // Swiggy Instamart requires loading its SPA root (/instamart) and navigating via its
+  // in-app search bar rather than hitting /instamart/search?custom_back=true directly.
+  instamart: () => `https://www.swiggy.com/instamart`,
 };
 
 const PLATFORM_URL_PATTERNS = {
@@ -81,6 +82,104 @@ async function runExtractorOnTab(tabId) {
     files: ["extractor.js"],
   });
   return results?.[0]?.result ?? null;
+}
+
+/**
+ * Navigates Swiggy Instamart's SPA search bar from /instamart, types the query, and submits.
+ */
+async function performInstamartSpaSearch(tabId, query) {
+  try {
+    // Step 1: Click the search entry bar on /instamart if no search input is visible yet
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const existingInput = document.querySelector(
+          'input[type="search"], input[placeholder*="Search" i]'
+        );
+        if (existingInput) {
+          existingInput.focus();
+          return;
+        }
+
+        const searchTriggers = Array.from(
+          document.querySelectorAll(
+            'a[href*="/instamart/search"], button, [role="button"], [data-testid*="search" i], div'
+          )
+        );
+        for (const el of searchTriggers) {
+          const text = (el.innerText || "").trim();
+          const aria = (el.getAttribute("aria-label") || "").trim();
+          const rect = el.getBoundingClientRect();
+          if (rect.width < 40 || rect.height < 16 || rect.top > 320) continue;
+          if (
+            /^search(\s+for)?\b/i.test(text) ||
+            /^search\b/i.test(aria) ||
+            (el.tagName === "A" && el.getAttribute("href")?.includes("search"))
+          ) {
+            el.click();
+            return;
+          }
+        }
+      },
+    });
+
+    await sleep(900);
+
+    // Step 2: Type into the mounted search input and press Enter
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [query],
+      func: (searchQuery) => {
+        const inputs = Array.from(
+          document.querySelectorAll(
+            'input[type="search"], input[type="text"], input[placeholder*="Search" i], input[aria-label*="Search" i], input'
+          )
+        ).filter((el) => {
+          const rect = el.getBoundingClientRect();
+          return rect.width > 80 && rect.height > 15;
+        });
+
+        const input = inputs[0];
+        if (!input) return;
+
+        input.focus();
+        const nativeSetter = Object.getOwnPropertyDescriptor(
+          window.HTMLInputElement.prototype,
+          "value"
+        )?.set;
+        if (nativeSetter) {
+          nativeSetter.call(input, searchQuery);
+        } else {
+          input.value = searchQuery;
+        }
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+
+        setTimeout(() => {
+          input.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Enter",
+              code: "Enter",
+              keyCode: 13,
+              which: 13,
+              bubbles: true,
+            })
+          );
+          input.dispatchEvent(
+            new KeyboardEvent("keyup", {
+              key: "Enter",
+              code: "Enter",
+              keyCode: 13,
+              which: 13,
+              bubbles: true,
+            })
+          );
+        }, 250);
+      },
+    });
+  } catch {
+    // ignore script errors
+  }
 }
 
 /**
@@ -206,6 +305,12 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
 
     await waitForTabComplete(createdTabId, 14000);
 
+    // For Swiggy Instamart, wait briefly for /instamart home to hydrate, then use its in-app search bar
+    if (platform === "instamart") {
+      await sleep(1600);
+      await performInstamartSpaSearch(createdTabId, query);
+    }
+
     sendProgress(sourceTabId, {
       type: "CARTWISE_PLATFORM_PROGRESS",
       platform,
@@ -228,10 +333,14 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
         break;
       }
 
-      // If no results appeared by attempt 2, nudge the page's search input (helps Swiggy Instamart & Zepto SPAs)
+      // If no results appeared by attempt 2, nudge the page's search input
       if (attempt === 2 && !nudgedInput) {
         nudgedInput = true;
-        await triggerSearchInputIfEmpty(createdTabId, query);
+        if (platform === "instamart") {
+          await performInstamartSpaSearch(createdTabId, query);
+        } else {
+          await triggerSearchInputIfEmpty(createdTabId, query);
+        }
       }
     }
 
