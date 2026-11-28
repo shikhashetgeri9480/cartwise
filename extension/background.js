@@ -171,16 +171,40 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
     };
   }
 
-  let createdTab = null;
+  let createdTabId = null;
+  let createdWindowId = null;
   let shouldKeepOpen = !autoCloseTabs;
+  // Zepto & Swiggy Instamart are client-rendered SPAs that Chrome throttles in inactive tabs
+  // (leaving document.body.innerText blank). Opening them in an unfocused popup window gives
+  // each its own active painted tab without stealing focus from CartWise.
+  const needsPaintedWindow = platform === "zepto" || platform === "instamart";
 
   try {
-    createdTab = await chrome.tabs.create({
-      url: urlBuilder(query),
-      active: false,
-    });
+    if (needsPaintedWindow) {
+      const win = await chrome.windows.create({
+        url: urlBuilder(query),
+        type: "popup",
+        focused: false,
+        width: 1050,
+        height: 760,
+        left: platform === "zepto" ? 40 : 100,
+        top: platform === "zepto" ? 40 : 90,
+      });
+      createdWindowId = win.id ?? null;
+      createdTabId = win.tabs?.[0]?.id ?? null;
+    } else {
+      const tab = await chrome.tabs.create({
+        url: urlBuilder(query),
+        active: false,
+      });
+      createdTabId = tab.id ?? null;
+    }
 
-    await waitForTabComplete(createdTab.id, 14000);
+    if (!createdTabId) {
+      throw new Error(`Could not open browser tab for ${platform}`);
+    }
+
+    await waitForTabComplete(createdTabId, 14000);
 
     sendProgress(sourceTabId, {
       type: "CARTWISE_PLATFORM_PROGRESS",
@@ -188,12 +212,12 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
       stage: "reading",
     });
 
-    // Poll for SPA product cards to render (up to ~11 seconds)
+    // Poll for SPA product cards to render (up to ~12 seconds)
     let extracted = null;
     let nudgedInput = false;
-    for (let attempt = 0; attempt < 10; attempt++) {
+    for (let attempt = 0; attempt < 11; attempt++) {
       await sleep(attempt === 0 ? 1500 : 1000);
-      extracted = await runExtractorOnTab(createdTab.id);
+      extracted = await runExtractorOnTab(createdTabId);
 
       if (!extracted) continue;
       if (extracted.needsAction) {
@@ -207,7 +231,7 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
       // If no results appeared by attempt 2, nudge the page's search input (helps Swiggy Instamart & Zepto SPAs)
       if (attempt === 2 && !nudgedInput) {
         nudgedInput = true;
-        await triggerSearchInputIfEmpty(createdTab.id, query);
+        await triggerSearchInputIfEmpty(createdTabId, query);
       }
     }
 
@@ -255,10 +279,16 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
       },
     };
   } finally {
-    if (createdTab?.id && !shouldKeepOpen) {
-      chrome.tabs.remove(createdTab.id, () => {
-        void chrome.runtime.lastError;
-      });
+    if (!shouldKeepOpen) {
+      if (createdWindowId) {
+        chrome.windows.remove(createdWindowId, () => {
+          void chrome.runtime.lastError;
+        });
+      } else if (createdTabId) {
+        chrome.tabs.remove(createdTabId, () => {
+          void chrome.runtime.lastError;
+        });
+      }
     }
   }
 }
