@@ -108,6 +108,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
 
   const hasHydrated = useRef(false);
   const hasLoadedCart = useRef(false);
+  const resultsSectionRef = useRef<HTMLElement>(null);
   const activeLiveRequestId = useRef<string | null>(null);
   const activeLiveQuery = useRef<string>("");
   const streamedListingsRef = useRef<
@@ -578,6 +579,19 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
         ? json.rawListings
         : [];
       setLastScreenshotRaw(extractedRaw);
+
+      if (json.products.length > 0) {
+        setTimeout(() => {
+          resultsSectionRef.current?.scrollIntoView({
+            behavior: "smooth",
+            block: "start",
+          });
+        }, 120);
+      } else {
+        setError(
+          "No product cards with prices were detected in the screenshot. Try a clearer screenshot of product cards or your cart."
+        );
+      }
 
       // Merge newly extracted items into the user's Personal Price Book on this device
       if (extractedRaw.length > 0) {
@@ -1099,6 +1113,10 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
           <ScreenshotComparePanel
             query={query}
             parsing={parsingScreenshots}
+            error={error}
+            lastExtractedCount={
+              screenshotData ? screenshotData.products.length : null
+            }
             savedPriceBookCount={priceBook.rawListings.length}
             lastSavedAt={priceBook.savedAt || null}
             onCompareScreenshots={handleCompareScreenshots}
@@ -1121,32 +1139,30 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
           />
         )}
 
-        {/* Platform Status & Toggle Bar */}
-        <section className="mt-6">
-          <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Connected Platforms (click to toggle)
-            </h2>
-            <span className="text-xs text-slate-400">
-              {sourceMode === "screenshot"
-                ? "Screenshot vision"
-                : sourceMode === "live"
-                  ? "Live Chrome fan-out"
-                  : "Sample catalog"}{" "}
-              • {displayedProducts.length} matched product
-              {displayedProducts.length === 1 ? "" : "s"}
-            </span>
-          </div>
-          <PlatformStatusBar
-            statuses={
-              displayedStatuses.length > 0
-                ? displayedStatuses
-                : mockData.platformStatuses
-            }
-            enabledPlatforms={enabledPlatforms}
-            onTogglePlatform={handleTogglePlatform}
-          />
-        </section>
+        {/* Platform Status & Toggle Bar (hide misleading mock counts in Screenshot/Live mode until results exist) */}
+        {(sourceMode === "mock" || displayedStatuses.length > 0) && (
+          <section className="mt-6">
+            <div className="mb-2 flex items-center justify-between">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Connected Platforms (click to toggle)
+              </h2>
+              <span className="text-xs text-slate-400">
+                {sourceMode === "screenshot"
+                  ? "Screenshot vision"
+                  : sourceMode === "live"
+                    ? "Live Chrome fan-out"
+                    : "Sample catalog"}{" "}
+                • {displayedProducts.length} matched product
+                {displayedProducts.length === 1 ? "" : "s"}
+              </span>
+            </div>
+            <PlatformStatusBar
+              statuses={displayedStatuses}
+              enabledPlatforms={enabledPlatforms}
+              onTogglePlatform={handleTogglePlatform}
+            />
+          </section>
+        )}
 
         {/* Stats + Controls Row */}
         <section className="mt-6 flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -1230,7 +1246,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
         </section>
 
         {/* Results Section */}
-        <section className="mt-6">
+        <section ref={resultsSectionRef} className="mt-6 scroll-mt-20">
           {error && (
             <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
               {error}

@@ -32,6 +32,8 @@ export interface QueuedScreenshot {
 interface ScreenshotComparePanelProps {
   query: string;
   parsing: boolean;
+  error: string | null;
+  lastExtractedCount: number | null;
   savedPriceBookCount: number;
   lastSavedAt: string | null;
   onCompareScreenshots: (
@@ -80,6 +82,8 @@ async function compressImageFile(file: File): Promise<string> {
 export function ScreenshotComparePanel({
   query,
   parsing,
+  error,
+  lastExtractedCount,
   savedPriceBookCount,
   lastSavedAt,
   onCompareScreenshots,
@@ -437,7 +441,7 @@ export function ScreenshotComparePanel({
                 type="button"
                 disabled={parsing || !hasReadyKey}
                 onClick={handleRunCompare}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {parsing ? (
                   <>
@@ -454,6 +458,22 @@ export function ScreenshotComparePanel({
                 )}
               </button>
             </div>
+          </div>
+        )}
+
+        {/* Immediate inline error or success status right under the button (visible on mobile!) */}
+        {error && (
+          <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 break-words">
+            {error}
+          </div>
+        )}
+
+        {!error && !parsing && lastExtractedCount !== null && lastExtractedCount > 0 && (
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+            Extracted {lastExtractedCount} item
+            {lastExtractedCount === 1 ? "" : "s"}! Scroll down to compare &amp;
+            add to your Shopping List.
           </div>
         )}
 

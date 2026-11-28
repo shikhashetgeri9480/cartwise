@@ -19,8 +19,14 @@ const VALID_SORTS = new Set<SortOption>([
   "best-unit-price",
 ]);
 
-// Free-tier Gemini Vision models (tried in order if a model alias is unavailable)
-const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"];
+export const maxDuration = 30;
+
+// Free-tier Gemini Vision models (tried in order if a model alias is unavailable or throttled)
+const GEMINI_MODELS = [
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-2.0-flash",
+];
 
 interface UploadedScreenshot {
   dataUrl: string;
@@ -98,6 +104,14 @@ async function extractFromImageWithGemini(
   for (const model of GEMINI_MODELS) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
+    const generationConfig: Record<string, unknown> = {
+      temperature: 0.1,
+      responseMimeType: "application/json",
+    };
+    if (model.startsWith("gemini-2.5")) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
     const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -115,18 +129,17 @@ async function extractFromImageWithGemini(
             ],
           },
         ],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: "application/json",
-        },
+        generationConfig,
       }),
     });
 
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
       lastError = `Gemini (${model}) returned ${res.status}: ${errText.slice(0, 180)}`;
-      // If model not found (404), try fallback model; otherwise stop immediately
-      if (res.status === 404) continue;
+      // Retry next fallback model on 404 (not found), 429 (rate limit), or 503 (overloaded)
+      if (res.status === 404 || res.status === 429 || res.status === 503) {
+        continue;
+      }
       return { platform: null, listings: [], error: lastError };
     }
 
