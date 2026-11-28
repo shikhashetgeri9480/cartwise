@@ -85,10 +85,10 @@
     const cleaned = String(raw || "")
       .replace(/,/g, "")
       .trim();
-    const match = cleaned.match(/^₹?\s*(\d{1,5}(?:\.\d{1,2})?)$/);
+    const match = cleaned.match(/^₹?\s*(\d{1,6}(?:\.\d{1,2})?)$/);
     if (!match) return null;
     const num = parseFloat(match[1]);
-    return Number.isFinite(num) && num >= 5 && num < 50000 ? num : null;
+    return Number.isFinite(num) && num >= 5 && num < 500000 ? num : null;
   }
 
   /**
@@ -122,15 +122,15 @@
 
       let value = null;
 
-      if (/^₹\s*\d{1,5}(?:\.\d{1,2})?$/.test(text)) {
+      if (/^₹\s*[\d,]{1,8}(?:\.\d{1,2})?$/.test(text)) {
         value = parseCleanRupeeNumber(text);
       } else if (
         (testId.includes("price") || hasRupeePseudo(node)) &&
-        /^\d{1,5}(?:\.\d{1,2})?$/.test(text)
+        /^[\d,]{1,8}(?:\.\d{1,2})?$/.test(text)
       ) {
         value = parseCleanRupeeNumber(text);
       } else if (aria) {
-        const ariaMatch = aria.match(/(?:₹|rs\.?|rupees?)\s*(\d{1,5}(?:\.\d{1,2})?)/i);
+        const ariaMatch = aria.match(/(?:₹|rs\.?|rupees?)\s*([\d,]{1,8}(?:\.\d{1,2})?)/i);
         if (ariaMatch) {
           value = parseCleanRupeeNumber(ariaMatch[1]);
         }
@@ -175,10 +175,10 @@
       ) {
         continue;
       }
-      const matches = [...line.matchAll(/₹\s*(\d{1,5}(?:\.\d{1,2})?)/g)];
+      const matches = [...line.matchAll(/₹\s*([\d,]{1,8}(?:\.\d{1,2})?)/g)];
       for (const m of matches) {
-        const num = parseFloat(m[1]);
-        if (Number.isFinite(num) && num >= 5 && num < 50000) {
+        const num = parseFloat(m[1].replace(/,/g, ""));
+        if (Number.isFinite(num) && num >= 5 && num < 500000) {
           fallbackPrices.push(num);
         }
       }

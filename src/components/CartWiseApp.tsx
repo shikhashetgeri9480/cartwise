@@ -89,6 +89,8 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
   const hasLoadedCart = useRef(false);
   const activeLiveRequestId = useRef<string | null>(null);
   const activeLiveQuery = useRef<string>("");
+  const streamedListingsRef = useRef<Partial<Record<PlatformId, RawLiveListing[]>>>({});
+  const streamedReportsRef = useRef<Partial<Record<PlatformId, LivePlatformFetchReport>>>({});
 
   const activeData = sourceMode === "live" ? liveData ?? mockData : mockData;
 
@@ -162,9 +164,61 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
       }
 
       if (msg.type === "CARTWISE_PLATFORM_PROGRESS") {
+        if (
+          msg.requestId &&
+          activeLiveRequestId.current &&
+          msg.requestId !== activeLiveRequestId.current
+        ) {
+          return;
+        }
         const plat = msg.platform as PlatformId;
         const stage = msg.stage as PlatformProgressStage;
         setProgressByPlatform((prev) => ({ ...prev, [plat]: stage }));
+        return;
+      }
+
+      // Progressive streaming: render each platform's results immediately (~2.5s) without waiting for slower platforms!
+      if (msg.type === "CARTWISE_PLATFORM_RESULT") {
+        if (
+          msg.requestId &&
+          activeLiveRequestId.current &&
+          msg.requestId !== activeLiveRequestId.current
+        ) {
+          return;
+        }
+        const plat = msg.platform as PlatformId;
+        const listings = Array.isArray(msg.listings)
+          ? (msg.listings as RawLiveListing[])
+          : [];
+        const report = msg.report as LivePlatformFetchReport | undefined;
+
+        streamedListingsRef.current[plat] = listings;
+        if (report) {
+          streamedReportsRef.current[plat] = report;
+        }
+        setProgressByPlatform((prev) => ({ ...prev, [plat]: "done" }));
+
+        const mergedListings = Object.values(
+          streamedListingsRef.current
+        ).flatMap((arr) => arr ?? []);
+        const mergedReports = Object.values(streamedReportsRef.current).filter(
+          (r): r is LivePlatformFetchReport => Boolean(r)
+        );
+        const q = activeLiveQuery.current;
+
+        setLastLiveRaw({
+          query: q,
+          rawListings: mergedListings,
+          reports: mergedReports,
+        });
+        void processLiveListings(
+          mergedListings,
+          mergedReports,
+          q,
+          pincode,
+          sort,
+          inStockOnly
+        );
         return;
       }
 
@@ -419,6 +473,10 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
     const reqId = `live_${Date.now()}`;
     activeLiveRequestId.current = reqId;
     activeLiveQuery.current = cleaned;
+    streamedListingsRef.current = {};
+    streamedReportsRef.current = {};
+    setLiveData(null);
+    setLastLiveRaw(null);
     setError(null);
     setIsFetchingLive(true);
     setProgressByPlatform({
@@ -949,7 +1007,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
             </div>
           )}
 
-          {loading || isFetchingLive ? (
+          {loading || (isFetchingLive && displayedProducts.length === 0) ? (
             <div className="space-y-4">
               {[1, 2, 3].map((i) => (
                 <div

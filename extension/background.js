@@ -248,17 +248,24 @@ async function triggerSearchInputIfEmpty(tabId, query) {
   }
 }
 
-async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
+async function fetchPlatformLive(
+  platform,
+  query,
+  autoCloseTabs,
+  sourceTabId,
+  requestId
+) {
   const start = Date.now();
   sendProgress(sourceTabId, {
     type: "CARTWISE_PLATFORM_PROGRESS",
+    requestId,
     platform,
     stage: "opening",
   });
 
   const urlBuilder = PLATFORM_SEARCH_URLS[platform];
   if (!urlBuilder) {
-    return {
+    const res = {
       listings: [],
       report: {
         platform,
@@ -268,14 +275,18 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
         errorMessage: `Unsupported platform: ${platform}`,
       },
     };
+    sendProgress(sourceTabId, {
+      type: "CARTWISE_PLATFORM_RESULT",
+      requestId,
+      platform,
+      ...res,
+    });
+    return res;
   }
 
   let createdTabId = null;
   let createdWindowId = null;
   let shouldKeepOpen = !autoCloseTabs;
-  // Zepto & Swiggy Instamart are client-rendered SPAs that Chrome throttles in inactive tabs
-  // (leaving document.body.innerText blank). Opening them in an unfocused popup window gives
-  // each its own active painted tab without stealing focus from CartWise.
   const needsPaintedWindow = platform === "zepto" || platform === "instamart";
 
   try {
@@ -284,10 +295,11 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
         url: urlBuilder(query),
         type: "popup",
         focused: false,
-        width: 1050,
-        height: 760,
-        left: platform === "zepto" ? 40 : 100,
-        top: platform === "zepto" ? 40 : 90,
+        // Use mobile-friendly width for Instamart (mobile-first SPA), desktop width for Zepto
+        width: platform === "instamart" ? 430 : 1050,
+        height: platform === "instamart" ? 840 : 760,
+        left: platform === "zepto" ? 40 : 120,
+        top: platform === "zepto" ? 40 : 60,
       });
       createdWindowId = win.id ?? null;
       createdTabId = win.tabs?.[0]?.id ?? null;
@@ -303,25 +315,26 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
       throw new Error(`Could not open browser tab for ${platform}`);
     }
 
-    await waitForTabComplete(createdTabId, 14000);
+    await waitForTabComplete(createdTabId, 8000);
 
-    // For Swiggy Instamart, wait briefly for /instamart home to hydrate, then use its in-app search bar
+    // For Swiggy Instamart, wait briefly for /instamart home to hydrate, then drive its search bar
     if (platform === "instamart") {
-      await sleep(1600);
+      await sleep(1200);
       await performInstamartSpaSearch(createdTabId, query);
     }
 
     sendProgress(sourceTabId, {
       type: "CARTWISE_PLATFORM_PROGRESS",
+      requestId,
       platform,
       stage: "reading",
     });
 
-    // Poll for SPA product cards to render (up to ~12 seconds)
+    // Snappy poll loop (~6.5s max) so slow/empty platforms never hang the UI
     let extracted = null;
     let nudgedInput = false;
-    for (let attempt = 0; attempt < 11; attempt++) {
-      await sleep(attempt === 0 ? 1500 : 1000);
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await sleep(attempt === 0 ? 1200 : 900);
       extracted = await runExtractorOnTab(createdTabId);
 
       if (!extracted) continue;
@@ -333,8 +346,7 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
         break;
       }
 
-      // If no results appeared by attempt 2, nudge the page's search input
-      if (attempt === 2 && !nudgedInput) {
+      if (attempt === 1 && !nudgedInput) {
         nudgedInput = true;
         if (platform === "instamart") {
           await performInstamartSpaSearch(createdTabId, query);
@@ -346,8 +358,9 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
 
     const latencyMs = Date.now() - start;
 
+    let finalPayload;
     if (extracted?.needsAction) {
-      return {
+      finalPayload = {
         listings: [],
         report: {
           platform,
@@ -357,27 +370,38 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
           errorMessage: extracted.error,
         },
       };
+    } else {
+      const listings = Array.isArray(extracted?.listings)
+        ? extracted.listings
+        : [];
+      const debugHint = extracted?.debug
+        ? ` (page: "${extracted.debug.title || "untitled"}", cards: ${extracted.debug.candidateCards}, ₹: ${extracted.debug.rupeeCount}${extracted.debug.snippet ? `, saw: "${extracted.debug.snippet}"` : ""})`
+        : "";
+      finalPayload = {
+        listings,
+        report: {
+          platform,
+          status: listings.length > 0 ? "ok" : "error",
+          latencyMs,
+          resultCount: listings.length,
+          errorMessage:
+            listings.length === 0
+              ? `No visible product cards detected on ${platform}${debugHint}.`
+              : undefined,
+        },
+      };
     }
 
-    const listings = Array.isArray(extracted?.listings) ? extracted.listings : [];
-    const debugHint = extracted?.debug
-      ? ` (page: "${extracted.debug.title || "untitled"}", cards: ${extracted.debug.candidateCards}, ₹: ${extracted.debug.rupeeCount}${extracted.debug.snippet ? `, saw: "${extracted.debug.snippet}"` : ""})`
-      : "";
-    return {
-      listings,
-      report: {
-        platform,
-        status: listings.length > 0 ? "ok" : "error",
-        latencyMs,
-        resultCount: listings.length,
-        errorMessage:
-          listings.length === 0
-            ? `No visible product cards detected on ${platform}${debugHint}. Try unchecking Auto-close search tabs or clicking Capture Open Tabs.`
-            : undefined,
-      },
-    };
+    // Stream this platform's results immediately so CartWise renders without waiting for slower sites!
+    sendProgress(sourceTabId, {
+      type: "CARTWISE_PLATFORM_RESULT",
+      requestId,
+      platform,
+      ...finalPayload,
+    });
+    return finalPayload;
   } catch (err) {
-    return {
+    const errPayload = {
       listings: [],
       report: {
         platform,
@@ -387,6 +411,13 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
         errorMessage: err instanceof Error ? err.message : String(err),
       },
     };
+    sendProgress(sourceTabId, {
+      type: "CARTWISE_PLATFORM_RESULT",
+      requestId,
+      platform,
+      ...errPayload,
+    });
+    return errPayload;
   } finally {
     if (!shouldKeepOpen) {
       if (createdWindowId) {
@@ -506,7 +537,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     Promise.all(
       platforms.map((platform) =>
-        fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId)
+        fetchPlatformLive(
+          platform,
+          query,
+          autoCloseTabs,
+          sourceTabId,
+          message.requestId
+        )
       )
     )
       .then((results) => {

@@ -184,6 +184,7 @@ export function LiveExtensionPanel({
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           {PLATFORM_ORDER.map((id) => {
             const stage = progressByPlatform[id] ?? "opening";
+            const status = platformStatuses.find((s) => s.platform === id);
             const meta = PLATFORM_META[id];
             return (
               <div
@@ -197,12 +198,26 @@ export function LiveExtensionPanel({
                   </span>
                 </div>
                 <span className="inline-flex items-center gap-1.5 text-slate-600">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
-                  {stage === "reading"
-                    ? "Reading prices..."
-                    : stage === "done"
-                      ? "Done"
-                      : "Opening search..."}
+                  {stage === "done" ? (
+                    status?.status === "ok" ? (
+                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {status.resultCount} items
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        No results
+                      </span>
+                    )
+                  ) : (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                      {stage === "reading"
+                        ? "Reading prices..."
+                        : "Opening search..."}
+                    </>
+                  )}
                 </span>
               </div>
             );
