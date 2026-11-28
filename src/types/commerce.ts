@@ -42,7 +42,7 @@ export interface PlatformListing {
 
 export interface PlatformStatus {
   platform: PlatformId;
-  status: "ok" | "timeout" | "error";
+  status: "ok" | "timeout" | "error" | "needs-action";
   latencyMs: number;
   resultCount: number;
   feePolicy: FeePolicy;
@@ -73,7 +73,27 @@ export interface CompareResponse {
   platformStatuses: PlatformStatus[];
   fetchedAt: string;
   totalMatches: number;
-  sourceMode: "mock";
+  sourceMode: "mock" | "live";
+}
+
+export interface RawLiveListing {
+  platform: PlatformId;
+  rawTitle: string;
+  packText?: string;
+  sellingPrice: number;
+  mrp?: number;
+  inStock?: boolean;
+  etaMinutes?: number;
+  deepLink?: string;
+  imageUrl?: string;
+}
+
+export interface LivePlatformFetchReport {
+  platform: PlatformId;
+  status: "ok" | "timeout" | "error" | "needs-action";
+  latencyMs: number;
+  resultCount: number;
+  errorMessage?: string;
 }
 
 export interface PlatformAdapter {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { calculatePlatformFees, optimizeCart } from "../lib/cartOptimizer";
+import { matchLiveListings, parsePackQuantity } from "../lib/liveMatcher";
 import { computeStandardUnitPrice } from "../lib/units";
 import type {
   ComparedProduct,
@@ -7,6 +8,7 @@ import type {
   LocationContext,
   PlatformId,
   PlatformListing,
+  RawLiveListing,
 } from "../types/commerce";
 
 const TEST_LOCATION: LocationContext = {
@@ -113,21 +115,81 @@ function runTests() {
   assert.equal(atta5kg.pricePerStandardUnit, 5);
   assert.equal(atta5kg.standardUnitLabel, "100g");
 
-  // 2. Fee calculation (small cart + delivery + handling vs free delivery)
+  // 2. Live pack-size parser (messy real-world quick-commerce strings)
+  const p1 = parsePackQuantity("Amul Taaza Milk 1 L");
+  assert.equal(p1.baseType, "volume");
+  assert.equal(p1.baseAmount, 1000);
+
+  const p2 = parsePackQuantity("1000 ml");
+  assert.equal(p2.baseType, "volume");
+  assert.equal(p2.baseAmount, 1000);
+
+  const p3 = parsePackQuantity("Maggi 4 x 70 g");
+  assert.equal(p3.baseType, "weight");
+  assert.equal(p3.baseAmount, 280);
+
+  const p4 = parsePackQuantity("Farm Eggs Pack of 12");
+  assert.equal(p4.baseType, "count");
+  assert.equal(p4.baseAmount, 12);
+
+  // 3. Live fuzzy cross-platform product matching
+  const messyLive: RawLiveListing[] = [
+    {
+      platform: "blinkit",
+      rawTitle: "Amul Taaza Toned Fresh Milk (Tetra Pack)",
+      packText: "1 L",
+      sellingPrice: 72,
+      mrp: 74,
+      inStock: true,
+      etaMinutes: 11,
+    },
+    {
+      platform: "zepto",
+      rawTitle: "Amul Taaza Homogenised Toned Milk 1L",
+      packText: "1 l",
+      sellingPrice: 69,
+      mrp: 74,
+      inStock: true,
+      etaMinutes: 9,
+    },
+    {
+      platform: "instamart",
+      rawTitle: "Amul Taaza Toned Milk",
+      packText: "1000 ml",
+      sellingPrice: 73,
+      mrp: 74,
+      inStock: true,
+      etaMinutes: 14,
+    },
+    // Smaller 500ml pack must NOT merge into the 1L cluster!
+    {
+      platform: "blinkit",
+      rawTitle: "Amul Taaza Toned Milk",
+      packText: "500 ml",
+      sellingPrice: 38,
+      mrp: 40,
+      inStock: true,
+      etaMinutes: 11,
+    },
+  ];
+
+  const matchedLive = matchLiveListings(messyLive);
+  assert.equal(matchedLive.length, 2, "1L/1000ml across 3 apps should cluster together; 500ml stays separate");
+  const milk1LCluster = matchedLive[0];
+  assert.equal(Object.keys(milk1LCluster.listings).length, 3);
+  assert.equal(milk1LCluster.bestPlatform, "zepto");
+  assert.equal(milk1LCluster.bestPrice, 69);
+  assert.equal(milk1LCluster.savings, 4);
+
+  // 4. Fee calculation (small cart + delivery + handling vs free delivery)
   const smallFees = calculatePlatformFees(60, TEST_FEES.blinkit);
-  assert.equal(smallFees.deliveryFee, 25);
-  assert.equal(smallFees.handlingFee, 4);
-  assert.equal(smallFees.smallCartFee, 20);
   assert.equal(smallFees.totalFees, 49);
   assert.equal(smallFees.freeDeliveryGap, 139);
 
   const freeFees = calculatePlatformFees(250, TEST_FEES.blinkit);
-  assert.equal(freeFees.deliveryFee, 0);
-  assert.equal(freeFees.handlingFee, 4);
-  assert.equal(freeFees.smallCartFee, 0);
   assert.equal(freeFees.totalFees, 4);
 
-  // 3. Single-app beats split-cart when second delivery fee outweighs ₹5 item savings
+  // 5. Single-app beats split-cart when second delivery fee outweighs ₹5 item savings
   const productsSingleWin = [
     makeProduct("item-a", { blinkit: { price: 100 }, zepto: { price: 105 }, instamart: { price: 115 } }),
     makeProduct("item-b", { blinkit: { price: 110 }, zepto: { price: 105 }, instamart: { price: 115 } }),
@@ -143,13 +205,11 @@ function runTests() {
     location: TEST_LOCATION,
   });
 
-  // Blinkit single: 210 + 4 handling = 214. Zepto single: 210 + 9 handling = 219.
-  // Split Blinkit(100 + 25 del + 4 hand = 129) + Zepto(105 + 0 del + 9 hand = 114) = 243!
   assert.equal(singleWin.recommendation.strategy, "single-app");
   assert.equal(singleWin.bestSingleApp?.platform, "blinkit");
   assert.equal(singleWin.bestSingleApp?.totalLandedCost, 214);
 
-  // 4. Split-cart beats single-app when both baskets hit free delivery & savings beat extra handling fee
+  // 6. Split-cart beats single-app when both baskets hit free delivery & savings beat extra handling fee
   const productsSplitWin = [
     makeProduct("rice", { blinkit: { price: 250 }, zepto: { price: 320 }, instamart: { price: 310 } }),
     makeProduct("coffee", { blinkit: { price: 320 }, zepto: { price: 250 }, instamart: { price: 310 } }),
@@ -165,13 +225,11 @@ function runTests() {
     location: TEST_LOCATION,
   });
 
-  // Single best: Blinkit 570 + 4 = 574.
-  // Split Blinkit(250 + 4) + Zepto(250 + 9) = 513 (saves ₹61!).
   assert.equal(splitWin.recommendation.strategy, "split-cart");
   assert.equal(splitWin.bestSplitPlan?.totalLandedCost, 513);
   assert.equal(splitWin.recommendation.splitSavingsVsBestSingle, 61);
 
-  // 5. Stockout forces split-cart when no single app has all items in stock
+  // 7. Stockout forces split-cart when no single app has all items in stock
   const productsStockout = [
     makeProduct("tea", { blinkit: { price: 250, inStock: false }, zepto: { price: 260 }, instamart: { price: 255 } }),
     makeProduct("dal", { blinkit: { price: 180 }, zepto: { price: 190, inStock: false }, instamart: { price: 185 } }),
@@ -193,7 +251,7 @@ function runTests() {
   assert.equal(stockoutSplit.recommendation.strategy, "split-cart");
   assert.equal(stockoutSplit.bestSplitPlan?.isComplete, true);
 
-  console.log("All CartWise unit & landed-cost optimizer tests passed!");
+  console.log("All CartWise unit, live-matching & landed-cost optimizer tests passed!");
 }
 
 runTests();

@@ -4,7 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ArrowUpDown,
+  Chrome,
   FlaskConical,
+  Loader2,
+  Radio,
   Search,
   ShoppingBasket,
   Sparkles,
@@ -17,10 +20,17 @@ import { PLATFORM_META, PLATFORM_ORDER } from "@/lib/platforms";
 import type {
   CartItemInput,
   CartOptimizationResponse,
+  ComparedProduct,
   CompareResponse,
+  LivePlatformFetchReport,
   PlatformId,
+  RawLiveListing,
   SortOption,
 } from "@/types/commerce";
+import {
+  LiveExtensionPanel,
+  type PlatformProgressStage,
+} from "./LiveExtensionPanel";
 import { LocationSelector } from "./LocationSelector";
 import { PlatformStatusBar } from "./PlatformStatusBar";
 import { ProductComparisonCard } from "./ProductComparisonCard";
@@ -29,11 +39,14 @@ import { ShoppingListPanel } from "./ShoppingListPanel";
 const STORAGE_PINCODE_KEY = "cartwise_pincode_v1";
 const STORAGE_CART_KEY = "cartwise_shopping_list_v1";
 
+type SourceMode = "mock" | "live";
+
 interface CartWiseAppProps {
   initialData: CompareResponse;
 }
 
 export function CartWiseApp({ initialData }: CartWiseAppProps) {
+  const [sourceMode, setSourceMode] = useState<SourceMode>("mock");
   const [query, setQuery] = useState(initialData.query);
   const [pincode, setPincode] = useState(initialData.location.pincode);
   const [category, setCategory] = useState("All");
@@ -42,9 +55,28 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
   const [enabledPlatforms, setEnabledPlatforms] =
     useState<PlatformId[]>(PLATFORM_ORDER);
 
-  const [data, setData] = useState<CompareResponse>(initialData);
+  const [mockData, setMockData] = useState<CompareResponse>(initialData);
+  const [liveData, setLiveData] = useState<CompareResponse | null>(null);
+  const [lastLiveRaw, setLastLiveRaw] = useState<{
+    query: string;
+    rawListings: RawLiveListing[];
+    reports: LivePlatformFetchReport[];
+  } | null>(null);
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Phase 3: Chrome Extension live bridge state
+  const [extensionConnected, setExtensionConnected] = useState(false);
+  const [extensionVersion, setExtensionVersion] = useState<string | null>(null);
+  const [autoCloseTabs, setAutoCloseTabs] = useState(true);
+  const [isFetchingLive, setIsFetchingLive] = useState(false);
+  const [progressByPlatform, setProgressByPlatform] = useState<
+    Partial<Record<PlatformId, PlatformProgressStage>>
+  >({});
+  const [liveProductRegistry, setLiveProductRegistry] = useState<
+    Record<string, ComparedProduct>
+  >({});
 
   // Phase 2: Multi-item Shopping List & Cart Optimizer state
   const [cartItems, setCartItems] = useState<CartItemInput[]>([]);
@@ -55,6 +87,141 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
 
   const hasHydrated = useRef(false);
   const hasLoadedCart = useRef(false);
+  const activeLiveRequestId = useRef<string | null>(null);
+  const activeLiveQuery = useRef<string>("");
+
+  const activeData = sourceMode === "live" ? liveData ?? mockData : mockData;
+
+  const pingExtension = useCallback(() => {
+    window.postMessage(
+      { source: "cartwise-webapp", type: "CARTWISE_PING" },
+      window.location.origin
+    );
+  }, []);
+
+  // Process raw listings returned by the Chrome extension via /api/compare-live
+  const processLiveListings = useCallback(
+    async (
+      rawListings: RawLiveListing[],
+      reports: LivePlatformFetchReport[],
+      searchQuery: string,
+      pin: string,
+      sortBy: SortOption,
+      stockOnly: boolean
+    ) => {
+      setError(null);
+      try {
+        const res = await fetch("/api/compare-live", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: searchQuery,
+            pincode: pin,
+            sort: sortBy,
+            inStockOnly: stockOnly,
+            rawListings,
+            reports,
+          }),
+        });
+        if (!res.ok) {
+          throw new Error(`Live comparison failed (${res.status})`);
+        }
+        const json = (await res.json()) as CompareResponse;
+        setLiveData(json);
+
+        // Cache live products so any item added to Shopping List can be optimized too
+        setLiveProductRegistry((prev) => {
+          const next = { ...prev };
+          for (const product of json.products) {
+            next[product.canonicalId] = product;
+          }
+          return next;
+        });
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Failed to match live prices returned from Chrome."
+        );
+      }
+    },
+    []
+  );
+
+  // Listen for Chrome extension handshake, live progress, and live results
+  useEffect(() => {
+    function handleExtensionMessage(event: MessageEvent) {
+      if (event.source !== window) return;
+      const msg = event.data;
+      if (!msg || msg.source !== "cartwise-extension") return;
+
+      if (msg.type === "CARTWISE_EXTENSION_READY") {
+        setExtensionConnected(true);
+        setExtensionVersion(msg.version ?? "1.0.0");
+        return;
+      }
+
+      if (msg.type === "CARTWISE_PLATFORM_PROGRESS") {
+        const plat = msg.platform as PlatformId;
+        const stage = msg.stage as PlatformProgressStage;
+        setProgressByPlatform((prev) => ({ ...prev, [plat]: stage }));
+        return;
+      }
+
+      if (msg.type === "CARTWISE_LIVE_ERROR") {
+        if (
+          activeLiveRequestId.current &&
+          msg.requestId !== activeLiveRequestId.current
+        ) {
+          return;
+        }
+        setIsFetchingLive(false);
+        setError(msg.error || "Chrome extension failed to fetch live prices.");
+        return;
+      }
+
+      if (msg.type === "CARTWISE_LIVE_RESULT") {
+        if (
+          activeLiveRequestId.current &&
+          msg.requestId !== activeLiveRequestId.current
+        ) {
+          return;
+        }
+        setIsFetchingLive(false);
+        if (msg.error) {
+          setError(msg.error);
+          return;
+        }
+
+        const rawListings = Array.isArray(msg.rawListings)
+          ? (msg.rawListings as RawLiveListing[])
+          : [];
+        const reports = Array.isArray(msg.reports)
+          ? (msg.reports as LivePlatformFetchReport[])
+          : [];
+        const q = activeLiveQuery.current;
+
+        setLastLiveRaw({ query: q, rawListings, reports });
+        void processLiveListings(
+          rawListings,
+          reports,
+          q,
+          pincode,
+          sort,
+          inStockOnly
+        );
+      }
+    }
+
+    window.addEventListener("message", handleExtensionMessage);
+    pingExtension();
+    const retryTimer = setTimeout(pingExtension, 600);
+
+    return () => {
+      window.removeEventListener("message", handleExtensionMessage);
+      clearTimeout(retryTimer);
+    };
+  }, [pingExtension, processLiveListings, pincode, sort, inStockOnly]);
 
   // Restore saved pincode and shopping list on mount
   useEffect(() => {
@@ -100,7 +267,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
     }
   }, [cartItems]);
 
-  const fetchComparison = useCallback(
+  const fetchMockComparison = useCallback(
     async (params: {
       q: string;
       pin: string;
@@ -129,7 +296,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
           throw new Error(`Comparison request failed (${res.status})`);
         }
         const json = (await res.json()) as CompareResponse;
-        setData(json);
+        setMockData(json);
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
         setError(
@@ -144,8 +311,9 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
     []
   );
 
-  // Debounced live fetch for product search
+  // Debounced fetch in Sample Data mode
   useEffect(() => {
+    if (sourceMode !== "mock") return;
     if (!hasHydrated.current) {
       hasHydrated.current = true;
       return;
@@ -153,7 +321,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
 
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      fetchComparison({
+      fetchMockComparison({
         q: query,
         pin: pincode,
         cat: category,
@@ -168,9 +336,31 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, pincode, category, sort, inStockOnly, enabledPlatforms, fetchComparison]);
+  }, [
+    sourceMode,
+    query,
+    pincode,
+    category,
+    sort,
+    inStockOnly,
+    enabledPlatforms,
+    fetchMockComparison,
+  ]);
 
-  // Recalculate cart landed-cost optimization whenever cart, pincode, or enabled platforms change
+  // Re-sort / re-filter existing live results instantly when sort or stock toggle changes
+  useEffect(() => {
+    if (sourceMode !== "live" || !lastLiveRaw) return;
+    void processLiveListings(
+      lastLiveRaw.rawListings,
+      lastLiveRaw.reports,
+      lastLiveRaw.query,
+      pincode,
+      sort,
+      inStockOnly
+    );
+  }, [sourceMode, lastLiveRaw, pincode, sort, inStockOnly, processLiveListings]);
+
+  // Recalculate cart landed-cost optimization (supports both mock AND live products!)
   useEffect(() => {
     if (cartItems.length === 0) {
       setOptimization(null);
@@ -182,6 +372,10 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
     const timer = setTimeout(async () => {
       setOptimizing(true);
       try {
+        const relevantLiveProducts = cartItems
+          .map((item) => liveProductRegistry[item.canonicalId])
+          .filter((p): p is ComparedProduct => Boolean(p));
+
         const res = await fetch("/api/optimize-cart", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -189,6 +383,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
             items: cartItems,
             pincode,
             platforms: enabledPlatforms,
+            liveProducts: relevantLiveProducts,
           }),
           signal: controller.signal,
         });
@@ -206,7 +401,75 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [cartItems, pincode, enabledPlatforms]);
+  }, [cartItems, pincode, enabledPlatforms, liveProductRegistry]);
+
+  function triggerLiveSearch(searchTerm: string) {
+    const cleaned = searchTerm.trim();
+    if (!cleaned) {
+      setError("Enter a grocery item (e.g., Amul Taaza Milk) to compare live.");
+      return;
+    }
+    if (!extensionConnected) {
+      setError(
+        "Chrome extension is not connected yet. Follow the 3-step setup above to connect it."
+      );
+      return;
+    }
+
+    const reqId = `live_${Date.now()}`;
+    activeLiveRequestId.current = reqId;
+    activeLiveQuery.current = cleaned;
+    setError(null);
+    setIsFetchingLive(true);
+    setProgressByPlatform({
+      blinkit: "opening",
+      zepto: "opening",
+      instamart: "opening",
+    });
+
+    window.postMessage(
+      {
+        source: "cartwise-webapp",
+        type: "CARTWISE_LIVE_SEARCH",
+        requestId: reqId,
+        query: cleaned,
+        platforms: enabledPlatforms,
+        autoCloseTabs,
+      },
+      window.location.origin
+    );
+  }
+
+  function handleCaptureOpenTabs() {
+    if (!extensionConnected) return;
+    const reqId = `capture_${Date.now()}`;
+    activeLiveRequestId.current = reqId;
+    activeLiveQuery.current = query.trim() || "Open Chrome Tabs";
+    setError(null);
+    setIsFetchingLive(true);
+    setProgressByPlatform({
+      blinkit: "reading",
+      zepto: "reading",
+      instamart: "reading",
+    });
+
+    window.postMessage(
+      {
+        source: "cartwise-webapp",
+        type: "CARTWISE_CAPTURE_OPEN_TABS",
+        requestId: reqId,
+        platforms: enabledPlatforms,
+      },
+      window.location.origin
+    );
+  }
+
+  function handleSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (sourceMode === "live") {
+      triggerLiveSearch(query);
+    }
+  }
 
   function handleChangePincode(nextPin: string) {
     setPincode(nextPin);
@@ -269,7 +532,6 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
     [cartItems]
   );
 
-  // Best landed cost preview for header / floating bar
   const bestLandedTotal = useMemo(() => {
     if (!optimization) return null;
     if (
@@ -297,21 +559,32 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
     return null;
   }, [optimization]);
 
-  // Summary metrics
-  const totalPotentialSavings = data.products.reduce(
+  const displayedProducts =
+    sourceMode === "live" ? liveData?.products ?? [] : mockData.products;
+  const displayedStatuses =
+    sourceMode === "live"
+      ? liveData?.platformStatuses ?? []
+      : mockData.platformStatuses;
+
+  const totalPotentialSavings = displayedProducts.reduce(
     (sum, p) => sum + p.savings,
     0
   );
-  const fastestOverallEta = data.products.reduce<number | null>((min, p) => {
-    if (p.fastestEtaMinutes === null) return min;
-    return min === null ? p.fastestEtaMinutes : Math.min(min, p.fastestEtaMinutes);
-  }, null);
+  const fastestOverallEta = displayedProducts.reduce<number | null>(
+    (min, p) => {
+      if (p.fastestEtaMinutes === null) return min;
+      return min === null
+        ? p.fastestEtaMinutes
+        : Math.min(min, p.fastestEtaMinutes);
+    },
+    null
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 pb-24">
       {/* Sticky Top Header */}
       <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
               <ShoppingBasket className="h-5 w-5" />
@@ -321,10 +594,48 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
                 <span className="text-lg font-extrabold tracking-tight text-slate-900">
                   CartWise
                 </span>
-                <span className="hidden md:inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
-                  <FlaskConical className="h-3 w-3" />
-                  Phase 2 • Sample Data
-                </span>
+                {/* Mode Toggle Pill */}
+                <div
+                  role="tablist"
+                  aria-label="Data source mode"
+                  className="inline-flex items-center rounded-full bg-slate-100 p-0.5 text-[11px] font-semibold"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={sourceMode === "mock"}
+                    onClick={() => {
+                      setSourceMode("mock");
+                      setError(null);
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
+                      sourceMode === "mock"
+                        ? "bg-white text-slate-900 shadow-sm"
+                        : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    <FlaskConical className="h-3 w-3" />
+                    Sample
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={sourceMode === "live"}
+                    onClick={() => {
+                      setSourceMode("live");
+                      setError(null);
+                      pingExtension();
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
+                      sourceMode === "live"
+                        ? "bg-emerald-600 text-white shadow-sm"
+                        : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    <Radio className="h-3 w-3" />
+                    Live Chrome
+                  </button>
+                </div>
               </div>
               <p className="hidden text-xs text-slate-500 sm:block">
                 Blinkit • Zepto • Swiggy Instamart
@@ -334,7 +645,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
 
           <div className="flex items-center gap-2.5">
             <LocationSelector
-              location={data.location}
+              location={activeData.location}
               onChangePincode={handleChangePincode}
             />
 
@@ -374,20 +685,39 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="max-w-2xl">
               <div className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-emerald-200">
-                <Sparkles className="h-3.5 w-3.5" />
-                3-App Price Check + Full-Cart Landed Cost Optimizer
+                {sourceMode === "live" ? (
+                  <>
+                    <Radio className="h-3.5 w-3.5 text-emerald-400" />
+                    Live Chrome Mode — Real Prices from Your Browser
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    3-App Price Check + Full-Cart Landed Cost Optimizer
+                  </>
+                )}
               </div>
               <h1 className="mt-3 text-2xl font-extrabold tracking-tight sm:text-4xl">
                 Find the lowest price across Blinkit, Zepto &amp; Instamart.
               </h1>
               <p className="mt-2 text-sm text-slate-300 sm:text-base">
-                Compare single items or build a full grocery list to calculate
-                real checkout totals—including delivery, handling &amp;
-                small-cart fees—for{" "}
-                <span className="font-semibold text-white">
-                  {data.location.area} ({data.location.pincode})
-                </span>
-                .
+                {sourceMode === "live" ? (
+                  <>
+                    Search any grocery item to pull live prices directly from
+                    your Chrome Blinkit, Zepto &amp; Instamart sessions, match
+                    products automatically, and optimize your full cart.
+                  </>
+                ) : (
+                  <>
+                    Compare single items or build a full grocery list to
+                    calculate real checkout totals—including delivery, handling
+                    &amp; small-cart fees—for{" "}
+                    <span className="font-semibold text-white">
+                      {activeData.location.area} ({activeData.location.pincode})
+                    </span>
+                    .
+                  </>
+                )}
               </p>
             </div>
 
@@ -404,26 +734,52 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
             </button>
           </div>
 
-          {/* Search Input */}
-          <div className="mt-5 flex flex-col gap-3">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search groceries (e.g., Amul Milk, Atta, Eggs, Paneer, Coffee)..."
-                aria-label="Search groceries"
-                className="w-full rounded-2xl border border-white/15 bg-white py-3.5 pl-12 pr-11 text-base text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-emerald-400 focus:outline-none focus:ring-4 focus:ring-emerald-400/25"
-              />
-              {query && (
+          {/* Search Form */}
+          <form onSubmit={handleSearchSubmit} className="mt-5 flex flex-col gap-3">
+            <div className="flex flex-col gap-2.5 sm:flex-row">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={
+                    sourceMode === "live"
+                      ? "Type an item and press Compare Live (e.g., Amul Taaza Milk 1L, Aashirvaad Atta)..."
+                      : "Search groceries (e.g., Amul Milk, Atta, Eggs, Paneer, Coffee)..."
+                  }
+                  aria-label="Search groceries"
+                  className="w-full rounded-2xl border border-white/15 bg-white py-3.5 pl-12 pr-11 text-base text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-emerald-400 focus:outline-none focus:ring-4 focus:ring-emerald-400/25"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery("")}
+                    aria-label="Clear search"
+                    className="absolute right-3.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+
+              {sourceMode === "live" && (
                 <button
-                  type="button"
-                  onClick={() => setQuery("")}
-                  aria-label="Clear search"
-                  className="absolute right-3.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  type="submit"
+                  disabled={isFetchingLive || !query.trim()}
+                  className="inline-flex shrink-0 items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-6 py-3.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <X className="h-4 w-4" />
+                  {isFetchingLive ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Fetching Live...
+                    </>
+                  ) : (
+                    <>
+                      <Radio className="h-4 w-4" />
+                      Compare Live
+                    </>
+                  )}
                 </button>
               )}
             </div>
@@ -440,7 +796,13 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
                   <button
                     key={chip}
                     type="button"
-                    onClick={() => setQuery(isSelected ? "" : chip)}
+                    onClick={() => {
+                      const next = isSelected ? "" : chip;
+                      setQuery(next);
+                      if (sourceMode === "live" && next && extensionConnected) {
+                        triggerLiveSearch(next);
+                      }
+                    }}
                     className={`rounded-full px-3 py-1 text-xs font-medium transition ${
                       isSelected
                         ? "bg-emerald-500 text-white"
@@ -452,8 +814,23 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
                 );
               })}
             </div>
-          </div>
+          </form>
         </section>
+
+        {/* Live Chrome Extension Bridge Panel */}
+        {sourceMode === "live" && (
+          <LiveExtensionPanel
+            extensionConnected={extensionConnected}
+            extensionVersion={extensionVersion}
+            isFetchingLive={isFetchingLive}
+            autoCloseTabs={autoCloseTabs}
+            onToggleAutoCloseTabs={setAutoCloseTabs}
+            onCheckConnection={pingExtension}
+            onCaptureOpenTabs={handleCaptureOpenTabs}
+            progressByPlatform={progressByPlatform}
+            platformStatuses={displayedStatuses}
+          />
+        )}
 
         {/* Platform Status & Toggle Bar */}
         <section className="mt-6">
@@ -462,12 +839,17 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
               Connected Platforms (click to toggle)
             </h2>
             <span className="text-xs text-slate-400">
-              Parallel fan-out • {data.totalMatches} matched product
-              {data.totalMatches === 1 ? "" : "s"}
+              {sourceMode === "live" ? "Live Chrome fan-out" : "Parallel fan-out"} •{" "}
+              {displayedProducts.length} matched product
+              {displayedProducts.length === 1 ? "" : "s"}
             </span>
           </div>
           <PlatformStatusBar
-            statuses={data.platformStatuses}
+            statuses={
+              displayedStatuses.length > 0
+                ? displayedStatuses
+                : mockData.platformStatuses
+            }
             enabledPlatforms={enabledPlatforms}
             onTogglePlatform={handleTogglePlatform}
           />
@@ -475,28 +857,34 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
 
         {/* Stats + Controls Row */}
         <section className="mt-6 flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          {/* Categories */}
-          <div className="flex flex-wrap items-center gap-2">
-            {CATALOG_CATEGORIES.map((cat) => {
-              const active = category === cat;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setCategory(cat)}
-                  className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
-                    active
-                      ? "bg-slate-900 text-white"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                  }`}
-                >
-                  {cat}
-                </button>
-              );
-            })}
-          </div>
+          {/* Categories (Sample mode) */}
+          {sourceMode === "mock" && (
+            <div className="flex flex-wrap items-center gap-2">
+              {CATALOG_CATEGORIES.map((cat) => {
+                const active = category === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategory(cat)}
+                    className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                      active
+                        ? "bg-slate-900 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 ${
+              sourceMode === "mock" ? "border-t border-slate-100 pt-3" : ""
+            }`}
+          >
             {/* Quick Metrics */}
             <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
               <span className="inline-flex items-center gap-1.5 font-medium">
@@ -556,7 +944,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
             </div>
           )}
 
-          {loading ? (
+          {loading || isFetchingLive ? (
             <div className="space-y-4">
               {[1, 2, 3].map((i) => (
                 <div
@@ -572,51 +960,69 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
                 </div>
               ))}
             </div>
-          ) : data.products.length === 0 ? (
+          ) : displayedProducts.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
-              <p className="text-base font-semibold text-slate-900">
-                No matching products found for &ldquo;{query}&rdquo;
-              </p>
-              <p className="mt-1 text-sm text-slate-500">
-                Try searching for everyday groceries like{" "}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCategory("All");
-                    setQuery("Milk");
-                  }}
-                  className="font-semibold text-emerald-700 underline"
-                >
-                  Milk
-                </button>
-                ,{" "}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCategory("All");
-                    setQuery("Atta");
-                  }}
-                  className="font-semibold text-emerald-700 underline"
-                >
-                  Atta
-                </button>
-                , or{" "}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCategory("All");
-                    setQuery("");
-                  }}
-                  className="font-semibold text-emerald-700 underline"
-                >
-                  browse all items
-                </button>
-                .
-              </p>
+              {sourceMode === "live" ? (
+                <>
+                  <Chrome className="mx-auto h-10 w-10 text-emerald-500" />
+                  <p className="mt-3 text-base font-semibold text-slate-900">
+                    {liveData
+                      ? `No live listings returned for "${liveData.query || query}"`
+                      : "Ready for Live Price Comparison"}
+                  </p>
+                  <p className="mt-1 text-sm text-slate-500 max-w-md mx-auto">
+                    {extensionConnected
+                      ? 'Type any grocery item (like "Amul Taaza Milk 1L") and click Compare Live—or open Blinkit, Zepto, and Instamart in Chrome and click Capture Open Tabs.'
+                      : "Load the CartWise Chrome Extension above to compare real live prices from your own Blinkit, Zepto, and Instamart sessions."}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-base font-semibold text-slate-900">
+                    No matching products found for &ldquo;{query}&rdquo;
+                  </p>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Try searching for everyday groceries like{" "}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategory("All");
+                        setQuery("Milk");
+                      }}
+                      className="font-semibold text-emerald-700 underline"
+                    >
+                      Milk
+                    </button>
+                    ,{" "}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategory("All");
+                        setQuery("Atta");
+                      }}
+                      className="font-semibold text-emerald-700 underline"
+                    >
+                      Atta
+                    </button>
+                    , or{" "}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategory("All");
+                        setQuery("");
+                      }}
+                      className="font-semibold text-emerald-700 underline"
+                    >
+                      browse all items
+                    </button>
+                    .
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             <div className="space-y-4">
-              {data.products.map((product) => (
+              {displayedProducts.map((product) => (
                 <ProductComparisonCard
                   key={product.canonicalId}
                   product={product}
@@ -629,16 +1035,12 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
           )}
         </section>
 
-        {/* Transparent Phase 2 Footer */}
+        {/* Footer */}
         <footer className="mt-12 border-t border-slate-200 py-6 text-center text-xs text-slate-500">
           <p>
-            <strong>CartWise (Phase 2 — Full-Cart Landed Cost Optimizer)</strong>{" "}
-            — Powered by pluggable mock adapters for Blinkit, Zepto, and Swiggy
-            Instamart.
-          </p>
-          <p className="mt-1 text-slate-400">
-            Next up: Phase 3 — Free Vercel Deployment &amp; Live Personal Data
-            Companion.
+            <strong>CartWise (Phase 3 — Live Chrome Price Comparison)</strong> —
+            Compare Sample Data or real Live Chrome prices across Blinkit,
+            Zepto, and Swiggy Instamart.
           </p>
         </footer>
       </main>
@@ -684,6 +1086,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
         open={cartOpen}
         onClose={() => setCartOpen(false)}
         cartItems={cartItems}
+        liveProductLookup={liveProductRegistry}
         optimization={optimization}
         loading={optimizing}
         onUpdateQuantity={handleUpdateQuantity}

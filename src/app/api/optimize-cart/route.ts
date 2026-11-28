@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { compareProducts } from "@/lib/compareEngine";
 import { optimizeCart } from "@/lib/cartOptimizer";
-import type { CartItemInput, FeePolicy, PlatformId } from "@/types/commerce";
+import type {
+  CartItemInput,
+  ComparedProduct,
+  FeePolicy,
+  PlatformId,
+} from "@/types/commerce";
 
 const VALID_PLATFORMS = new Set<PlatformId>(["blinkit", "zepto", "instamart"]);
 
@@ -9,6 +14,8 @@ interface OptimizeRequestBody {
   items?: CartItemInput[];
   pincode?: string;
   platforms?: PlatformId[];
+  /** Optional live-fetched products to merge with the catalog so live items can be optimized too */
+  liveProducts?: ComparedProduct[];
 }
 
 export async function POST(request: NextRequest) {
@@ -42,7 +49,10 @@ export async function POST(request: NextRequest) {
     const comparison = await compareProducts({
       query: "",
       pincode,
-      platforms: enabledPlatforms && enabledPlatforms.length > 0 ? enabledPlatforms : undefined,
+      platforms:
+        enabledPlatforms && enabledPlatforms.length > 0
+          ? enabledPlatforms
+          : undefined,
       category: "All",
     });
 
@@ -54,9 +64,25 @@ export async function POST(request: NextRequest) {
       {} as Record<PlatformId, FeePolicy>
     );
 
+    // Merge any live-fetched ComparedProducts so live shopping list items optimize identically
+    const mergedProducts = [...comparison.products];
+    const existingIds = new Set(mergedProducts.map((p) => p.canonicalId));
+    if (Array.isArray(body.liveProducts)) {
+      for (const liveProd of body.liveProducts) {
+        if (
+          liveProd &&
+          typeof liveProd.canonicalId === "string" &&
+          !existingIds.has(liveProd.canonicalId)
+        ) {
+          mergedProducts.push(liveProd);
+          existingIds.add(liveProd.canonicalId);
+        }
+      }
+    }
+
     const optimization = optimizeCart({
       items: sanitizedItems,
-      products: comparison.products,
+      products: mergedProducts,
       feePolicies,
       location: comparison.location,
       enabledPlatforms:

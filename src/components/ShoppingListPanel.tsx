@@ -21,6 +21,7 @@ import { STARTER_BASKETS } from "@/lib/starterBaskets";
 import type {
   CartItemInput,
   CartOptimizationResponse,
+  ComparedProduct,
   PlatformBasketBreakdown,
 } from "@/types/commerce";
 
@@ -30,6 +31,7 @@ interface ShoppingListPanelProps {
   open: boolean;
   onClose: () => void;
   cartItems: CartItemInput[];
+  liveProductLookup: Record<string, ComparedProduct>;
   optimization: CartOptimizationResponse | null;
   loading: boolean;
   onUpdateQuantity: (canonicalId: string, delta: number) => void;
@@ -183,6 +185,7 @@ export function ShoppingListPanel({
   open,
   onClose,
   cartItems,
+  liveProductLookup,
   optimization,
   loading,
   onUpdateQuantity,
@@ -314,6 +317,15 @@ export function ShoppingListPanel({
                 <ul className="divide-y divide-slate-100">
                   {cartItems.map((entry) => {
                     const seed = CATALOG_MAP.get(entry.canonicalId);
+                    const liveItem = liveProductLookup[entry.canonicalId];
+                    const displayEmoji = liveItem?.emoji ?? seed?.emoji ?? "🛒";
+                    const displayName =
+                      liveItem?.name ?? seed?.name ?? entry.canonicalId;
+                    const displaySub = liveItem
+                      ? `${liveItem.brand} • ${liveItem.packLabel} • Live`
+                      : seed
+                        ? `${seed.brand} • ${seed.quantityValue} ${seed.quantityUnit}`
+                        : "";
                     return (
                       <li
                         key={entry.canonicalId}
@@ -321,17 +333,14 @@ export function ShoppingListPanel({
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-lg">
-                            {seed?.emoji ?? "🛒"}
+                            {displayEmoji}
                           </span>
                           <div className="min-w-0">
                             <div className="truncate text-sm font-semibold text-slate-900">
-                              {seed?.name ?? entry.canonicalId}
+                              {displayName}
                             </div>
                             <div className="text-xs text-slate-500">
-                              {seed?.brand} •{" "}
-                              {seed
-                                ? `${seed.quantityValue} ${seed.quantityUnit}`
-                                : ""}
+                              {displaySub}
                             </div>
                           </div>
                         </div>

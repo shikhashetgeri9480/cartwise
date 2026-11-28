@@ -59,7 +59,9 @@ export function PlatformStatusBar({
                     ? "bg-slate-200 text-slate-600"
                     : status?.status === "ok"
                       ? "bg-emerald-50 text-emerald-700"
-                      : "bg-amber-50 text-amber-700"
+                      : status?.status === "needs-action"
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-amber-50 text-amber-700"
                 }`}
               >
                 {!isEnabled ? (
@@ -68,6 +70,11 @@ export function PlatformStatusBar({
                   <>
                     <CheckCircle2 className="h-3 w-3" />
                     {status.resultCount} items
+                  </>
+                ) : status?.status === "needs-action" ? (
+                  <>
+                    <AlertTriangle className="h-3 w-3" />
+                    Needs action
                   </>
                 ) : (
                   <>

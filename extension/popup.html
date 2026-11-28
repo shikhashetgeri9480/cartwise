@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CartWise Live Companion</title>
+    <style>
+      body {
+        width: 310px;
+        margin: 0;
+        padding: 14px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        color: #0f172a;
+        background: #f8fafc;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+      .logo {
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        background: #059669;
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 800;
+        font-size: 16px;
+      }
+      h1 {
+        font-size: 15px;
+        margin: 0;
+      }
+      p {
+        margin: 2px 0 0;
+        font-size: 11px;
+        color: #64748b;
+      }
+      .card {
+        background: #fff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 12px;
+        margin-bottom: 10px;
+      }
+      .label {
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #64748b;
+        margin-bottom: 8px;
+      }
+      .btn {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 9px 12px;
+        border-radius: 9px;
+        border: none;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        text-align: center;
+        text-decoration: none;
+      }
+      .btn-primary {
+        background: #059669;
+        color: #fff;
+      }
+      .btn-primary:hover {
+        background: #047857;
+      }
+      .links {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 6px;
+      }
+      .site-link {
+        display: block;
+        text-align: center;
+        padding: 7px 4px;
+        border-radius: 8px;
+        background: #f1f5f9;
+        color: #0f172a;
+        font-size: 11px;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .site-link:hover {
+        background: #e2e8f0;
+      }
+      .note {
+        font-size: 11px;
+        color: #475569;
+        line-height: 1.45;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <div class="logo">C</div>
+      <div>
+        <h1>CartWise Live Companion</h1>
+        <p>Blinkit • Zepto • Swiggy Instamart</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">1. Set Your Address Once</div>
+      <div class="links">
+        <a class="site-link" href="https://blinkit.com" target="_blank">Blinkit</a>
+        <a class="site-link" href="https://www.zeptonow.com" target="_blank">Zepto</a>
+        <a class="site-link" href="https://www.swiggy.com/instamart" target="_blank">Instamart</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">2. Compare Live in CartWise</div>
+      <button id="open-cartwise" class="btn btn-primary">
+        Open CartWise (localhost:3000)
+      </button>
+    </div>
+
+    <p class="note">
+      Switch CartWise to <strong>Live Chrome</strong> mode and search any grocery item.
+      This extension only reads product prices when you trigger a search.
+    </p>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
