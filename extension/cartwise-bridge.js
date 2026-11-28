@@ -2,7 +2,7 @@
 // Provides a zero-config window.postMessage bridge to the extension service worker.
 
 (() => {
-  const EXTENSION_VERSION = "1.2.0";
+  const EXTENSION_VERSION = "1.3.0";
 
   function announceReady() {
     window.postMessage(

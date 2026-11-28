@@ -83,6 +83,72 @@ async function runExtractorOnTab(tabId) {
   return results?.[0]?.result ?? null;
 }
 
+/**
+ * Gently nudges React/Next.js SPA search inputs (especially Swiggy Instamart & Zepto)
+ * when opening a search URL directly doesn't auto-submit or lazy cards haven't hydrated.
+ */
+async function triggerSearchInputIfEmpty(tabId, query) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [query],
+      func: (searchQuery) => {
+        // Trigger a tiny scroll to wake lazy-rendered product grids
+        window.scrollBy(0, 120);
+        window.scrollBy(0, -120);
+
+        const bodyText = document.body?.innerText || "";
+        if (/₹\s*\d+/.test(bodyText)) return; // results already visible
+
+        const inputs = Array.from(
+          document.querySelectorAll(
+            'input[type="search"], input[type="text"], input[placeholder*="Search" i], input[aria-label*="Search" i]'
+          )
+        ).filter((el) => {
+          const rect = el.getBoundingClientRect();
+          return rect.width > 80 && rect.height > 15;
+        });
+
+        const input = inputs[0];
+        if (!input) return;
+
+        input.focus();
+        const nativeSetter = Object.getOwnPropertyDescriptor(
+          window.HTMLInputElement.prototype,
+          "value"
+        )?.set;
+        if (nativeSetter) {
+          nativeSetter.call(input, searchQuery);
+        } else {
+          input.value = searchQuery;
+        }
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            code: "Enter",
+            keyCode: 13,
+            which: 13,
+            bubbles: true,
+          })
+        );
+        input.dispatchEvent(
+          new KeyboardEvent("keyup", {
+            key: "Enter",
+            code: "Enter",
+            keyCode: 13,
+            which: 13,
+            bubbles: true,
+          })
+        );
+      },
+    });
+  } catch {
+    // ignore script errors on restricted tabs
+  }
+}
+
 async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
   const start = Date.now();
   sendProgress(sourceTabId, {
@@ -122,10 +188,11 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
       stage: "reading",
     });
 
-    // Poll briefly for SPA product cards to render (up to ~8 seconds)
+    // Poll for SPA product cards to render (up to ~11 seconds)
     let extracted = null;
-    for (let attempt = 0; attempt < 8; attempt++) {
-      await sleep(attempt === 0 ? 1200 : 900);
+    let nudgedInput = false;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await sleep(attempt === 0 ? 1500 : 1000);
       extracted = await runExtractorOnTab(createdTab.id);
 
       if (!extracted) continue;
@@ -135,6 +202,12 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
       }
       if (Array.isArray(extracted.listings) && extracted.listings.length > 0) {
         break;
+      }
+
+      // If no results appeared by attempt 2, nudge the page's search input (helps Swiggy Instamart & Zepto SPAs)
+      if (attempt === 2 && !nudgedInput) {
+        nudgedInput = true;
+        await triggerSearchInputIfEmpty(createdTab.id, query);
       }
     }
 
@@ -155,7 +228,7 @@ async function fetchPlatformLive(platform, query, autoCloseTabs, sourceTabId) {
 
     const listings = Array.isArray(extracted?.listings) ? extracted.listings : [];
     const debugHint = extracted?.debug
-      ? ` (page: "${extracted.debug.title || "untitled"}", cards: ${extracted.debug.candidateCards}, ₹ symbols: ${extracted.debug.rupeeCount})`
+      ? ` (page: "${extracted.debug.title || "untitled"}", cards: ${extracted.debug.candidateCards}, ₹: ${extracted.debug.rupeeCount}${extracted.debug.snippet ? `, saw: "${extracted.debug.snippet}"` : ""})`
       : "";
     return {
       listings,

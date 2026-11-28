@@ -496,6 +496,11 @@
       });
     }
 
+    const bodySnippet = (document.body?.innerText || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 140);
+
     return {
       platform,
       listings,
@@ -507,6 +512,7 @@
               candidateCards: cards.length,
               rupeeCount: ((document.body?.innerText || "").match(/₹/g) || [])
                 .length,
+              snippet: bodySnippet,
             }
           : undefined,
     };
