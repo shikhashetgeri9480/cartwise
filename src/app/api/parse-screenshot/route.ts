@@ -22,22 +22,26 @@ const VALID_SORTS = new Set<SortOption>([
 export const maxDuration = 30;
 
 // Fallback list if model discovery fails; dynamically discovered models take priority
-const FALLBACK_GEMINI_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-flash-latest",
-];
+const FALLBACK_GEMINI_MODELS = ["gemini-flash-latest", "gemini-2.5-flash"];
 
 let cachedDiscoveredModels: { models: string[]; expiresAt: number } | null =
   null;
+let lastWorkingModel: string | null = null;
+
+function extractGeminiVersion(modelName: string): number {
+  const match = modelName.match(/gemini-(\d+(?:\.\d+)?)/i);
+  return match ? parseFloat(match[1]) : 0;
+}
 
 /**
- * Queries the Gemini API for active Flash models available to this API key
- * so screenshot extraction never breaks when older model versions are retired.
+ * Queries the Gemini API for active Flash models available to this API key,
+ * sorted strictly by newest Gemini version first (e.g., 3.8 -> 3.5 -> 3.0 -> 2.5).
  */
 async function resolveCandidateModels(apiKey: string): Promise<string[]> {
   if (cachedDiscoveredModels && Date.now() < cachedDiscoveredModels.expiresAt) {
-    return cachedDiscoveredModels.models;
+    return lastWorkingModel
+      ? Array.from(new Set([lastWorkingModel, ...cachedDiscoveredModels.models]))
+      : cachedDiscoveredModels.models;
   }
 
   try {
@@ -66,39 +70,46 @@ async function resolveCandidateModels(apiKey: string): Promise<string[]> {
             !name.includes("live") &&
             !name.includes("embedding") &&
             !name.includes("1.5") &&
-            !name.includes("2.0")
+            !name.includes("2.0") &&
+            !name.includes("2.5-flash-lite")
           );
         })
         .map((m) => (m.name ?? "").replace(/^models\//, ""))
         .filter(Boolean);
 
       if (discovered.length > 0) {
-        // Prefer stable/non-preview Flash models and higher version numbers first
+        // Sort by highest Gemini version first, then non-lite, then stable before preview
         discovered.sort((a, b) => {
-          const aPreview = a.includes("preview") || a.includes("exp") ? 1 : 0;
-          const bPreview = b.includes("preview") || b.includes("exp") ? 1 : 0;
-          if (aPreview !== bPreview) return aPreview - bPreview;
+          const verDiff = extractGeminiVersion(b) - extractGeminiVersion(a);
+          if (Math.abs(verDiff) > 0.001) return verDiff;
           const aLite = a.includes("lite") ? 1 : 0;
           const bLite = b.includes("lite") ? 1 : 0;
           if (aLite !== bLite) return aLite - bLite;
+          const aPreview = a.includes("preview") || a.includes("exp") ? 1 : 0;
+          const bPreview = b.includes("preview") || b.includes("exp") ? 1 : 0;
+          if (aPreview !== bPreview) return aPreview - bPreview;
           return b.localeCompare(a);
         });
 
         const unique = Array.from(
-          new Set([...discovered.slice(0, 4), ...FALLBACK_GEMINI_MODELS])
+          new Set([...discovered.slice(0, 10), ...FALLBACK_GEMINI_MODELS])
         );
         cachedDiscoveredModels = {
           models: unique,
           expiresAt: Date.now() + 10 * 60 * 1000,
         };
-        return unique;
+        return lastWorkingModel
+          ? Array.from(new Set([lastWorkingModel, ...unique]))
+          : unique;
       }
     }
   } catch {
     // fall through to static fallback list
   }
 
-  return FALLBACK_GEMINI_MODELS;
+  return lastWorkingModel
+    ? Array.from(new Set([lastWorkingModel, ...FALLBACK_GEMINI_MODELS]))
+    : FALLBACK_GEMINI_MODELS;
 }
 
 interface UploadedScreenshot {
@@ -217,6 +228,9 @@ async function extractFromImageWithGemini(
         content?: { parts?: Array<{ text?: string }> };
       }>;
     };
+
+    // Remember this working model so subsequent screenshots succeed on attempt #1
+    lastWorkingModel = model;
 
     const rawText = payload.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
     if (!rawText) {

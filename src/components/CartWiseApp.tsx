@@ -572,15 +572,39 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
         throw new Error(json.error || `Screenshot parse failed (${res.status})`);
       }
 
-      setScreenshotData(json);
-      cacheComparedProducts(json.products);
-
       const extractedRaw = Array.isArray(json.rawListings)
         ? json.rawListings
         : [];
-      setLastScreenshotRaw(extractedRaw);
 
-      if (json.products.length > 0) {
+      // Merge newly extracted items with existing screenshot/price-book items so uploading
+      // Instamart first and Zepto/Blinkit next compares them side-by-side immediately!
+      if (extractedRaw.length > 0) {
+        const mergedMap = new Map<string, RawLiveListing>();
+        for (const item of lastScreenshotRaw) {
+          const key = `${item.platform}|${item.rawTitle.toLowerCase()}|${(item.packText ?? "").toLowerCase()}`;
+          mergedMap.set(key, item);
+        }
+        for (const item of extractedRaw) {
+          const key = `${item.platform}|${item.rawTitle.toLowerCase()}|${(item.packText ?? "").toLowerCase()}`;
+          mergedMap.set(key, item);
+        }
+        const combinedRaw = Array.from(mergedMap.values()).slice(-150);
+        setLastScreenshotRaw(combinedRaw);
+
+        const nextBook: SavedPriceBook = {
+          rawListings: combinedRaw,
+          savedAt: new Date().toISOString(),
+        };
+        setPriceBook(nextBook);
+        try {
+          window.localStorage.setItem(
+            STORAGE_PRICE_BOOK_KEY,
+            JSON.stringify(nextBook)
+          );
+        } catch {
+          // ignore quota errors
+        }
+
         setTimeout(() => {
           resultsSectionRef.current?.scrollIntoView({
             behavior: "smooth",
@@ -591,34 +615,6 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
         setError(
           "No product cards with prices were detected in the screenshot. Try a clearer screenshot of product cards or your cart."
         );
-      }
-
-      // Merge newly extracted items into the user's Personal Price Book on this device
-      if (extractedRaw.length > 0) {
-        setPriceBook((prev) => {
-          const map = new Map<string, RawLiveListing>();
-          for (const item of prev.rawListings) {
-            const key = `${item.platform}|${item.rawTitle.toLowerCase()}|${(item.packText ?? "").toLowerCase()}`;
-            map.set(key, item);
-          }
-          for (const item of extractedRaw) {
-            const key = `${item.platform}|${item.rawTitle.toLowerCase()}|${(item.packText ?? "").toLowerCase()}`;
-            map.set(key, item);
-          }
-          const nextBook: SavedPriceBook = {
-            rawListings: Array.from(map.values()).slice(-150),
-            savedAt: new Date().toISOString(),
-          };
-          try {
-            window.localStorage.setItem(
-              STORAGE_PRICE_BOOK_KEY,
-              JSON.stringify(nextBook)
-            );
-          } catch {
-            // ignore quota errors
-          }
-          return nextBook;
-        });
       }
     } catch (err) {
       setError(
