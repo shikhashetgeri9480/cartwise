@@ -83,3 +83,77 @@ export interface PlatformAdapter {
 }
 
 export type SortOption = "lowest-price" | "highest-savings" | "fastest-eta" | "best-unit-price";
+
+export interface CartItemInput {
+  canonicalId: string;
+  quantity: number;
+}
+
+export interface PlatformCartItemDetail {
+  canonicalId: string;
+  name: string;
+  emoji: string;
+  packLabel: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+  mrpTotal: number;
+  deepLink: string;
+}
+
+export interface MissingCartItem {
+  canonicalId: string;
+  name: string;
+  emoji: string;
+  quantity: number;
+  reason: "out-of-stock" | "not-listed";
+}
+
+export interface PlatformBasketBreakdown {
+  platform: PlatformId;
+  items: PlatformCartItemDetail[];
+  missingItems: MissingCartItem[];
+  isComplete: boolean;
+  coveredCount: number;
+  requestedCount: number;
+  itemsSubtotal: number;
+  mrpSubtotal: number;
+  itemDiscountSavings: number;
+  deliveryFee: number;
+  handlingFee: number;
+  smallCartFee: number;
+  totalFees: number;
+  totalLandedCost: number;
+  freeDeliveryAbove: number;
+  freeDeliveryGap: number;
+  estimatedEtaMinutes: number | null;
+}
+
+export interface SplitCartPlan {
+  platforms: PlatformId[];
+  baskets: PlatformBasketBreakdown[];
+  missingItems: MissingCartItem[];
+  isComplete: boolean;
+  totalItemsSubtotal: number;
+  totalFees: number;
+  totalLandedCost: number;
+  maxEtaMinutes: number | null;
+}
+
+export interface CartOptimizationResponse {
+  location: LocationContext;
+  requestedItems: number;
+  totalUnits: number;
+  singleAppOptions: PlatformBasketBreakdown[];
+  bestSingleApp: PlatformBasketBreakdown | null;
+  bestSplitPlan: SplitCartPlan | null;
+  recommendation: {
+    strategy: "single-app" | "split-cart" | "incomplete";
+    headline: string;
+    explanation: string;
+    savingsVsWorstComplete: number;
+    splitSavingsVsBestSingle: number;
+  };
+  computedAt: string;
+}
+

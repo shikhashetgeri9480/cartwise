@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowRight,
   ArrowUpDown,
   FlaskConical,
   Search,
@@ -12,8 +13,10 @@ import {
   Zap,
 } from "lucide-react";
 import { CATALOG_CATEGORIES, QUICK_SEARCH_CHIPS } from "@/adapters/mockCatalog";
-import { PLATFORM_ORDER } from "@/lib/platforms";
+import { PLATFORM_META, PLATFORM_ORDER } from "@/lib/platforms";
 import type {
+  CartItemInput,
+  CartOptimizationResponse,
   CompareResponse,
   PlatformId,
   SortOption,
@@ -21,8 +24,10 @@ import type {
 import { LocationSelector } from "./LocationSelector";
 import { PlatformStatusBar } from "./PlatformStatusBar";
 import { ProductComparisonCard } from "./ProductComparisonCard";
+import { ShoppingListPanel } from "./ShoppingListPanel";
 
 const STORAGE_PINCODE_KEY = "cartwise_pincode_v1";
+const STORAGE_CART_KEY = "cartwise_shopping_list_v1";
 
 interface CartWiseAppProps {
   initialData: CompareResponse;
@@ -41,19 +46,59 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const hasHydrated = useRef(false);
+  // Phase 2: Multi-item Shopping List & Cart Optimizer state
+  const [cartItems, setCartItems] = useState<CartItemInput[]>([]);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [optimization, setOptimization] =
+    useState<CartOptimizationResponse | null>(null);
+  const [optimizing, setOptimizing] = useState(false);
 
-  // Restore saved pincode on mount
+  const hasHydrated = useRef(false);
+  const hasLoadedCart = useRef(false);
+
+  // Restore saved pincode and shopping list on mount
   useEffect(() => {
     try {
-      const saved = window.localStorage.getItem(STORAGE_PINCODE_KEY);
-      if (saved && /^\d{6}$/.test(saved) && saved !== initialData.location.pincode) {
-        setPincode(saved);
+      const savedPin = window.localStorage.getItem(STORAGE_PINCODE_KEY);
+      if (
+        savedPin &&
+        /^\d{6}$/.test(savedPin) &&
+        savedPin !== initialData.location.pincode
+      ) {
+        setPincode(savedPin);
+      }
+
+      const savedCart = window.localStorage.getItem(STORAGE_CART_KEY);
+      if (savedCart) {
+        const parsed = JSON.parse(savedCart) as CartItemInput[];
+        if (Array.isArray(parsed)) {
+          setCartItems(
+            parsed.filter(
+              (item) =>
+                item &&
+                typeof item.canonicalId === "string" &&
+                typeof item.quantity === "number" &&
+                item.quantity > 0
+            )
+          );
+        }
       }
     } catch {
-      // ignore storage restrictions
+      // ignore storage errors
+    } finally {
+      hasLoadedCart.current = true;
     }
   }, [initialData.location.pincode]);
+
+  // Persist shopping list changes
+  useEffect(() => {
+    if (!hasLoadedCart.current) return;
+    try {
+      window.localStorage.setItem(STORAGE_CART_KEY, JSON.stringify(cartItems));
+    } catch {
+      // ignore storage errors
+    }
+  }, [cartItems]);
 
   const fetchComparison = useCallback(
     async (params: {
@@ -99,7 +144,7 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
     []
   );
 
-  // Debounced live fetch whenever inputs change
+  // Debounced live fetch for product search
   useEffect(() => {
     if (!hasHydrated.current) {
       hasHydrated.current = true;
@@ -125,6 +170,44 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
     };
   }, [query, pincode, category, sort, inStockOnly, enabledPlatforms, fetchComparison]);
 
+  // Recalculate cart landed-cost optimization whenever cart, pincode, or enabled platforms change
+  useEffect(() => {
+    if (cartItems.length === 0) {
+      setOptimization(null);
+      setOptimizing(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setOptimizing(true);
+      try {
+        const res = await fetch("/api/optimize-cart", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            items: cartItems,
+            pincode,
+            platforms: enabledPlatforms,
+          }),
+          signal: controller.signal,
+        });
+        if (!res.ok) return;
+        const json = (await res.json()) as CartOptimizationResponse;
+        setOptimization(json);
+      } catch (err) {
+        if ((err as Error).name === "AbortError") return;
+      } finally {
+        setOptimizing(false);
+      }
+    }, 120);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [cartItems, pincode, enabledPlatforms]);
+
   function handleChangePincode(nextPin: string) {
     setPincode(nextPin);
     try {
@@ -144,6 +227,76 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
     });
   }
 
+  function handleUpdateQuantity(canonicalId: string, delta: number) {
+    setCartItems((prev) => {
+      const existing = prev.find((item) => item.canonicalId === canonicalId);
+      if (!existing) {
+        return delta > 0 ? [...prev, { canonicalId, quantity: delta }] : prev;
+      }
+      const nextQty = existing.quantity + delta;
+      if (nextQty <= 0) {
+        return prev.filter((item) => item.canonicalId !== canonicalId);
+      }
+      return prev.map((item) =>
+        item.canonicalId === canonicalId
+          ? { ...item, quantity: Math.min(99, nextQty) }
+          : item
+      );
+    });
+  }
+
+  function handleRemoveItem(canonicalId: string) {
+    setCartItems((prev) =>
+      prev.filter((item) => item.canonicalId !== canonicalId)
+    );
+  }
+
+  function handleClearCart() {
+    setCartItems([]);
+  }
+
+  function handleLoadStarterBasket(items: CartItemInput[]) {
+    setCartItems(items);
+  }
+
+  const cartQuantityMap = useMemo(
+    () => new Map(cartItems.map((item) => [item.canonicalId, item.quantity])),
+    [cartItems]
+  );
+
+  const totalCartUnits = useMemo(
+    () => cartItems.reduce((sum, item) => sum + item.quantity, 0),
+    [cartItems]
+  );
+
+  // Best landed cost preview for header / floating bar
+  const bestLandedTotal = useMemo(() => {
+    if (!optimization) return null;
+    if (
+      optimization.recommendation.strategy === "split-cart" &&
+      optimization.bestSplitPlan
+    ) {
+      return optimization.bestSplitPlan.totalLandedCost;
+    }
+    return optimization.bestSingleApp?.totalLandedCost ?? null;
+  }, [optimization]);
+
+  const bestWinnerLabel = useMemo(() => {
+    if (!optimization) return null;
+    if (
+      optimization.recommendation.strategy === "split-cart" &&
+      optimization.bestSplitPlan
+    ) {
+      return optimization.bestSplitPlan.platforms
+        .map((p) => PLATFORM_META[p].shortName)
+        .join(" + ");
+    }
+    if (optimization.bestSingleApp) {
+      return PLATFORM_META[optimization.bestSingleApp.platform].shortName;
+    }
+    return null;
+  }, [optimization]);
+
   // Summary metrics
   const totalPotentialSavings = data.products.reduce(
     (sum, p) => sum + p.savings,
@@ -155,10 +308,10 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
   }, null);
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-slate-50 pb-24">
       {/* Sticky Top Header */}
       <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
               <ShoppingBasket className="h-5 w-5" />
@@ -168,9 +321,9 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
                 <span className="text-lg font-extrabold tracking-tight text-slate-900">
                   CartWise
                 </span>
-                <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+                <span className="hidden md:inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
                   <FlaskConical className="h-3 w-3" />
-                  Phase 1 • Sample Data
+                  Phase 2 • Sample Data
                 </span>
               </div>
               <p className="hidden text-xs text-slate-500 sm:block">
@@ -179,32 +332,76 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
             </div>
           </div>
 
-          <LocationSelector
-            location={data.location}
-            onChangePincode={handleChangePincode}
-          />
+          <div className="flex items-center gap-2.5">
+            <LocationSelector
+              location={data.location}
+              onChangePincode={handleChangePincode}
+            />
+
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              className={`relative inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-sm font-semibold shadow-sm transition ${
+                totalCartUnits > 0
+                  ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                  : "border border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
+              }`}
+            >
+              <ShoppingBasket className="h-4 w-4" />
+              <span className="hidden sm:inline">My List</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-xs font-bold leading-none ${
+                  totalCartUnits > 0
+                    ? "bg-white/20 text-white"
+                    : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {totalCartUnits}
+              </span>
+              {bestLandedTotal !== null && (
+                <span className="hidden lg:inline border-l border-white/25 pl-2 font-mono text-xs">
+                  ₹{bestLandedTotal}
+                </span>
+              )}
+            </button>
+          </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
         {/* Hero Search Card */}
         <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950 p-6 text-white shadow-lg sm:p-8">
-          <div className="max-w-2xl">
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-emerald-200">
-              <Sparkles className="h-3.5 w-3.5" />
-              Instant 3-app grocery price check
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="max-w-2xl">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-emerald-200">
+                <Sparkles className="h-3.5 w-3.5" />
+                3-App Price Check + Full-Cart Landed Cost Optimizer
+              </div>
+              <h1 className="mt-3 text-2xl font-extrabold tracking-tight sm:text-4xl">
+                Find the lowest price across Blinkit, Zepto &amp; Instamart.
+              </h1>
+              <p className="mt-2 text-sm text-slate-300 sm:text-base">
+                Compare single items or build a full grocery list to calculate
+                real checkout totals—including delivery, handling &amp;
+                small-cart fees—for{" "}
+                <span className="font-semibold text-white">
+                  {data.location.area} ({data.location.pincode})
+                </span>
+                .
+              </p>
             </div>
-            <h1 className="mt-3 text-2xl font-extrabold tracking-tight sm:text-4xl">
-              Find the lowest price across Blinkit, Zepto &amp; Instamart.
-            </h1>
-            <p className="mt-2 text-sm text-slate-300 sm:text-base">
-              Search any item to compare live prices, normalized unit costs,
-              stock availability, and delivery ETAs for{" "}
-              <span className="font-semibold text-white">
-                {data.location.area} ({data.location.pincode})
-              </span>
-              .
-            </p>
+
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              className="inline-flex items-center gap-2 rounded-2xl border border-emerald-400/30 bg-emerald-500/20 px-4 py-2.5 text-xs font-semibold text-emerald-100 backdrop-blur-sm transition hover:bg-emerald-500/30"
+            >
+              <ShoppingBasket className="h-4 w-4" />
+              {totalCartUnits > 0
+                ? `Optimize Basket (${totalCartUnits} items)`
+                : "Try Starter Grocery Baskets"}
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
           </div>
 
           {/* Search Input */}
@@ -424,25 +621,76 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
                   key={product.canonicalId}
                   product={product}
                   enabledPlatforms={enabledPlatforms}
+                  cartQuantity={cartQuantityMap.get(product.canonicalId) ?? 0}
+                  onUpdateQuantity={handleUpdateQuantity}
                 />
               ))}
             </div>
           )}
         </section>
 
-        {/* Transparent Phase 1 Footer */}
+        {/* Transparent Phase 2 Footer */}
         <footer className="mt-12 border-t border-slate-200 py-6 text-center text-xs text-slate-500">
           <p>
-            <strong>CartWise (Phase 1 Prototype)</strong> — Currently powered by
-            pluggable mock adapters for Blinkit, Zepto, and Swiggy Instamart.
+            <strong>CartWise (Phase 2 — Full-Cart Landed Cost Optimizer)</strong>{" "}
+            — Powered by pluggable mock adapters for Blinkit, Zepto, and Swiggy
+            Instamart.
           </p>
           <p className="mt-1 text-slate-400">
-            Next up: Phase 2 (Multi-item Shopping List &amp; Landed-Cost Cart
-            Optimizer) → Phase 3 (Live Personal Data Companion &amp; Vercel
-            Deployment).
+            Next up: Phase 3 — Free Vercel Deployment &amp; Live Personal Data
+            Companion.
           </p>
         </footer>
       </main>
+
+      {/* Sticky Bottom Cart Optimizer Bar */}
+      {totalCartUnits > 0 && (
+        <div className="fixed inset-x-0 bottom-4 z-30 mx-auto max-w-3xl px-4">
+          <button
+            type="button"
+            onClick={() => setCartOpen(true)}
+            className="flex w-full items-center justify-between gap-4 rounded-2xl bg-slate-900 px-5 py-3.5 text-left text-white shadow-2xl ring-1 ring-white/10 transition hover:bg-slate-800"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500 text-sm font-extrabold text-white">
+                {totalCartUnits}
+              </span>
+              <div className="min-w-0">
+                <div className="truncate text-sm font-bold">
+                  {optimizing
+                    ? "Calculating best landed cart total..."
+                    : bestLandedTotal !== null && bestWinnerLabel
+                      ? `Best Total: ₹${bestLandedTotal} on ${bestWinnerLabel}`
+                      : `${cartItems.length} items in your shopping list`}
+                </div>
+                <div className="truncate text-xs text-slate-300">
+                  {optimization?.recommendation.savingsVsWorstComplete
+                    ? `Saves ₹${optimization.recommendation.savingsVsWorstComplete} incl. delivery & handling fees`
+                    : "Includes delivery, handling & small-cart fees"}
+                </div>
+              </div>
+            </div>
+
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-white">
+              Compare Cart
+              <ArrowRight className="h-3.5 w-3.5" />
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Shopping List & Landed-Cost Optimizer Slide-Over */}
+      <ShoppingListPanel
+        open={cartOpen}
+        onClose={() => setCartOpen(false)}
+        cartItems={cartItems}
+        optimization={optimization}
+        loading={optimizing}
+        onUpdateQuantity={handleUpdateQuantity}
+        onRemoveItem={handleRemoveItem}
+        onClearCart={handleClearCart}
+        onLoadStarterBasket={handleLoadStarterBasket}
+      />
     </div>
   );
 }

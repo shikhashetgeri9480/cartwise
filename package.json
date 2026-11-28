@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsc --module commonjs --target ES2020 --moduleResolution node --types node --typeRoots ./node_modules/@types --esModuleInterop --skipLibCheck --outDir /tmp/cartwise-tests src/scripts/verifyOptimizer.ts && node /tmp/cartwise-tests/scripts/verifyOptimizer.js"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

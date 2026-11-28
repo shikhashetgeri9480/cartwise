@@ -1,4 +1,4 @@
-import type { QuantityUnit } from "@/types/commerce";
+import type { QuantityUnit } from "../types/commerce";
 
 export interface UnitPriceResult {
   pricePerStandardUnit: number;

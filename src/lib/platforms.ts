@@ -1,4 +1,4 @@
-import type { LocationContext, PlatformId } from "@/types/commerce";
+import type { LocationContext, PlatformId } from "../types/commerce";
 
 export interface PlatformMeta {
   id: PlatformId;

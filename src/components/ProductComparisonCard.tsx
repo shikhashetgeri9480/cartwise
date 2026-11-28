@@ -1,17 +1,30 @@
 "use client";
 
-import { Award, Clock, ExternalLink, PackageX, Zap } from "lucide-react";
+import {
+  Award,
+  Clock,
+  ExternalLink,
+  Minus,
+  PackageX,
+  Plus,
+  ShoppingCart,
+  Zap,
+} from "lucide-react";
 import { PLATFORM_META, PLATFORM_ORDER } from "@/lib/platforms";
 import type { ComparedProduct, PlatformId } from "@/types/commerce";
 
 interface ProductComparisonCardProps {
   product: ComparedProduct;
   enabledPlatforms: PlatformId[];
+  cartQuantity: number;
+  onUpdateQuantity: (canonicalId: string, delta: number) => void;
 }
 
 export function ProductComparisonCard({
   product,
   enabledPlatforms,
+  cartQuantity,
+  onUpdateQuantity,
 }: ProductComparisonCardProps) {
   const visiblePlatforms = PLATFORM_ORDER.filter((id) =>
     enabledPlatforms.includes(id)
@@ -51,8 +64,8 @@ export function ProductComparisonCard({
           </div>
         </div>
 
-        {/* Winner Summary Badge */}
-        <div className="flex items-center gap-2">
+        {/* Winner Summary + Add to Shopping List */}
+        <div className="flex flex-wrap items-center gap-3">
           {winnerMeta && product.bestPrice !== null ? (
             <div className="flex flex-col items-end">
               <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200">
@@ -70,6 +83,40 @@ export function ProductComparisonCard({
               <PackageX className="h-3.5 w-3.5" />
               Unavailable across selected apps
             </span>
+          )}
+
+          {/* Add to List / Quantity Stepper */}
+          {cartQuantity > 0 ? (
+            <div className="inline-flex items-center rounded-xl border border-emerald-200 bg-emerald-50 p-1">
+              <button
+                type="button"
+                aria-label={`Decrease quantity of ${product.name}`}
+                onClick={() => onUpdateQuantity(product.canonicalId, -1)}
+                className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-emerald-700 shadow-sm transition hover:bg-emerald-100"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[2.25rem] text-center text-sm font-bold text-emerald-900">
+                {cartQuantity}
+              </span>
+              <button
+                type="button"
+                aria-label={`Increase quantity of ${product.name}`}
+                onClick={() => onUpdateQuantity(product.canonicalId, 1)}
+                className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-white shadow-sm transition hover:bg-emerald-700"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onUpdateQuantity(product.canonicalId, 1)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800"
+            >
+              <ShoppingCart className="h-3.5 w-3.5" />
+              Add to List
+            </button>
           )}
         </div>
       </div>
