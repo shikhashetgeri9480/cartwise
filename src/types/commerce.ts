@@ -73,7 +73,7 @@ export interface CompareResponse {
   platformStatuses: PlatformStatus[];
   fetchedAt: string;
   totalMatches: number;
-  sourceMode: "mock" | "live";
+  sourceMode: "mock" | "live" | "screenshot";
 }
 
 export interface RawLiveListing {

@@ -1,39 +1,35 @@
 # CartWise
 
-A personal quick-commerce price comparison web application that compares grocery prices, unit costs, delivery ETAs, stock availability, and **full-cart landed checkout totals** across **Blinkit**, **Zepto**, and **Swiggy Instamart**—supporting both **Sample Data** and **Live Chrome Price Comparison**.
+A personal, phone-first quick-commerce price comparison web application (installable PWA) that compares grocery prices, unit costs, delivery ETAs, stock availability, and **full-cart landed checkout totals** across **Blinkit**, **Zepto**, and **Swiggy Instamart**.
 
-## What's Built
+## Three Ways to Compare Prices
 
-### Phase 1 — Core Price Comparison Prototype
-- **Hyperlocal Location Selector:** Switch between major Indian quick-commerce hubs or enter any 6-digit pincode (saved in `localStorage`).
-- **Pluggable Platform Adapters (`src/adapters/`):** Standardized `PlatformAdapter` interface for Blinkit, Zepto, and Swiggy Instamart.
-- **Parallel Comparison API (`GET /api/compare`):** Fans out to enabled adapters in parallel with timeouts, normalizes unit prices (`₹/100g`, `₹/100ml`, `₹/pc`), and tags the lowest in-stock price and savings.
+1. **Phone Snap (`Screenshots` Mode — Recommended for Phone & Swiggy Instamart):**
+   - Install CartWise on your phone's Home Screen (free via Vercel).
+   - Take screenshots of search results or carts inside your **Blinkit**, **Zepto**, and **Swiggy Instamart** mobile apps.
+   - Upload 1–6 screenshots together—CartWise uses Gemini Vision (`POST /api/parse-screenshot`) to auto-detect each app, extract every product title, pack size, selling price, MRP, ETA, and stock status, group variants safely (*Slim Skimmed* ≠ *Toned*), and run the **Full-Cart Landed-Cost Optimizer**.
+   - Automatically saves extracted prices to your **Personal Price Book** on your device.
+2. **Live Chrome (`Live Chrome` Mode — Desktop Chrome Companion):**
+   - Load the included Manifest V3 Chrome extension (`extension/`) in desktop Chrome to stream live Blinkit & Zepto prices directly in ~2.5–3 seconds.
+3. **Sample Mode:**
+   - Instant 24-item Indian grocery demo catalog + 3 starter baskets to explore all features offline.
 
-### Phase 2 — Multi-Item Shopping List & Full-Cart Landed-Cost Optimizer
-- **Persistent Shopping List:** Add items from any product card (both Sample and Live items!) or load one of 3 one-click starter baskets.
-- **Landed-Cost Cart Optimizer (`POST /api/optimize-cart` & `src/lib/cartOptimizer.ts`):** Computes real checkout totals including delivery fee, handling fee, small-cart fee, and free-delivery gaps, and compares every **single-app vs. split-cart** combination.
+## Free Hosting on Vercel (2 Minutes)
 
-### Phase 3 — Live Price Comparison (Chrome Extension Companion)
-- **Live Chrome Mode (`Sample` | `Live Chrome` toggle):** Switch CartWise to **Live Chrome** mode to compare real live prices directly from your own Chrome Blinkit, Zepto, and Swiggy Instamart sessions.
-- **Manifest V3 Chrome Extension (`extension/`):**
-  - **Compare Live:** Opens background search tabs in your Chrome browser for Blinkit, Zepto, and Swiggy Instamart, reads visible product cards, and streams results straight back to CartWise.
-  - **Capture Open Tabs:** Reads product cards from Blinkit, Zepto, and Instamart tabs you already have open in Chrome.
-- **Live Fuzzy Product Matcher (`POST /api/compare-live` & `src/lib/liveMatcher.ts`):** Parses messy real-world pack sizes (`1 L`, `1000 ml`, `4 x 70 g`, `Pack of 12`), normalizes unit costs, and groups equivalent items across all 3 apps automatically.
-
-## Setting Up Live Chrome Comparison (60 seconds)
-
-1. Open **`chrome://extensions`** in Google Chrome.
-2. Turn on **Developer mode** (top right).
-3. Click **Load unpacked** and select the `extension/` folder inside this repo.
-4. Open [Blinkit](https://blinkit.com), [Zepto](https://www.zeptonow.com), and [Swiggy Instamart](https://www.swiggy.com/instamart) in Chrome once and set your delivery address.
-5. In CartWise, switch to **Live Chrome** mode and search any grocery item!
+1. Get a free Gemini API key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
+2. Sign in to [vercel.com](https://vercel.com) with GitHub and import `shikhashetgeri9480/cartwise`.
+3. Under **Environment Variables**, add:
+   - `GEMINI_API_KEY` = your free Gemini API key
+4. Click **Deploy**!
+5. Open your live `https://cartwise-....vercel.app` link on your phone and tap **Add to Home Screen** (Safari on iPhone / Chrome on Android).
 
 ## Running Locally
 
 ```bash
 npm install
+# Optional: create .env.local with GEMINI_API_KEY=...
 npm test
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in Google Chrome.
+Open [http://localhost:3000](http://localhost:3000).
