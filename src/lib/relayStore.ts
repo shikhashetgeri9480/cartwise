@@ -34,7 +34,11 @@ async function supabaseFetch<T>(
 
   const headers = new Headers(init.headers);
   headers.set("apikey", key);
-  headers.set("Authorization", `Bearer ${key}`);
+  // New Supabase secret keys (sb_secret_...) must ONLY be sent in the `apikey` header;
+  // legacy service_role JWT keys (eyJ...) also use `Authorization: Bearer`.
+  if (!key.startsWith("sb_secret_")) {
+    headers.set("Authorization", `Bearer ${key}`);
+  }
   if (!headers.has("Content-Type") && init.body) {
     headers.set("Content-Type", "application/json");
   }
