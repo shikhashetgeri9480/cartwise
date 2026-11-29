@@ -20,10 +20,14 @@ const VALID_SORTS = new Set<SortOption>([
   "best-unit-price",
 ]);
 
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 // Fallback list if model discovery fails; dynamically discovered models take priority
-const FALLBACK_GEMINI_MODELS = ["gemini-flash-latest", "gemini-2.5-flash"];
+const FALLBACK_GEMINI_MODELS = [
+  "gemini-flash-lite-latest",
+  "gemini-flash-latest",
+  "gemini-2.5-flash",
+];
 
 let cachedDiscoveredModels: { models: string[]; expiresAt: number } | null =
   null;
@@ -79,12 +83,12 @@ async function resolveCandidateModels(apiKey: string): Promise<string[]> {
         .filter(Boolean);
 
       if (discovered.length > 0) {
-        // Sort by highest Gemini version first, then non-lite, then stable before preview
+        // Prefer newest Gemini version AND flash-lite first (fastest ~1.5s vision OCR on Vercel Hobby)
         discovered.sort((a, b) => {
           const verDiff = extractGeminiVersion(b) - extractGeminiVersion(a);
           if (Math.abs(verDiff) > 0.001) return verDiff;
-          const aLite = a.includes("lite") ? 1 : 0;
-          const bLite = b.includes("lite") ? 1 : 0;
+          const aLite = a.includes("lite") ? 0 : 1;
+          const bLite = b.includes("lite") ? 0 : 1;
           if (aLite !== bLite) return aLite - bLite;
           const aPreview = a.includes("preview") || a.includes("exp") ? 1 : 0;
           const bPreview = b.includes("preview") || b.includes("exp") ? 1 : 0;
@@ -93,7 +97,7 @@ async function resolveCandidateModels(apiKey: string): Promise<string[]> {
         });
 
         const unique = Array.from(
-          new Set([...discovered.slice(0, 10), ...FALLBACK_GEMINI_MODELS])
+          new Set([...discovered.slice(0, 6), ...FALLBACK_GEMINI_MODELS])
         );
         cachedDiscoveredModels = {
           models: unique,
@@ -194,34 +198,58 @@ async function extractFromImageWithGemini(
   for (const model of candidateModels) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              { text: prompt },
-              {
-                inlineData: {
-                  mimeType: image.mimeType,
-                  data: image.data,
+    const callModel = async (disableThinking: boolean) => {
+      const generationConfig: Record<string, unknown> = {
+        temperature: 0.1,
+        maxOutputTokens: 1200,
+        responseMimeType: "application/json",
+      };
+      if (disableThinking) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+
+      return fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(9000),
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                {
+                  inlineData: {
+                    mimeType: image.mimeType,
+                    data: image.data,
+                  },
                 },
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: "application/json",
-        },
-      }),
-    });
+              ],
+            },
+          ],
+          generationConfig,
+        }),
+      });
+    };
+
+    let res: Response;
+    try {
+      // Disable thinking tokens first for ultra-fast (~1.5s) OCR extraction
+      res = await callModel(true);
+      if (res.status === 400) {
+        // Some models reject thinkingConfig; retry cleanly without it
+        res = await callModel(false);
+      }
+    } catch (err) {
+      lastError =
+        err instanceof Error
+          ? `Gemini (${model}) timed out: ${err.message}`
+          : `Gemini (${model}) request failed`;
+      continue;
+    }
 
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
       lastError = `Gemini (${model}) returned ${res.status}: ${errText.slice(0, 180)}`;
-      // Retry next candidate model on 404 (not found), 429 (rate limit), or 503 (overloaded)
       if (res.status === 404 || res.status === 429 || res.status === 503) {
         continue;
       }
