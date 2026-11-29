@@ -7,10 +7,13 @@ import {
   CheckCircle2,
   ExternalLink,
   KeyRound,
+  Laptop,
   Loader2,
   Sparkles,
   Trash2,
   Upload,
+  Wifi,
+  WifiOff,
   X,
 } from "lucide-react";
 import {
@@ -18,7 +21,7 @@ import {
   PLATFORM_META,
   PLATFORM_ORDER,
 } from "@/lib/platforms";
-import type { PlatformId } from "@/types/commerce";
+import type { PlatformId, RelayStatusResponse } from "@/types/commerce";
 
 const STORAGE_API_KEY = "cartwise_gemini_key_v1";
 
@@ -34,6 +37,9 @@ interface ScreenshotComparePanelProps {
   parsing: boolean;
   error: string | null;
   lastExtractedCount: number | null;
+  relayStatus: RelayStatusResponse | null;
+  activeRelayMessage: string | null;
+  isRelaying: boolean;
   savedPriceBookCount: number;
   lastSavedAt: string | null;
   onCompareScreenshots: (
@@ -84,6 +90,9 @@ export function ScreenshotComparePanel({
   parsing,
   error,
   lastExtractedCount,
+  relayStatus,
+  activeRelayMessage,
+  isRelaying,
   savedPriceBookCount,
   lastSavedAt,
   onCompareScreenshots,
@@ -207,16 +216,83 @@ export function ScreenshotComparePanel({
 
   return (
     <div className="mt-5 space-y-4">
+      {/* Home-Mac Live Relay Status Banner */}
+      {relayStatus && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs ${
+            relayStatus.macOnline
+              ? "border-emerald-200 bg-emerald-50/80 text-emerald-950"
+              : relayStatus.configured
+                ? "border-amber-200 bg-amber-50/70 text-amber-950"
+                : "border-slate-200 bg-white text-slate-700"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {relayStatus.macOnline ? (
+              <Wifi className="h-4 w-4 text-emerald-600 shrink-0" />
+            ) : relayStatus.configured ? (
+              <WifiOff className="h-4 w-4 text-amber-600 shrink-0" />
+            ) : (
+              <Laptop className="h-4 w-4 text-slate-500 shrink-0" />
+            )}
+            <div>
+              {relayStatus.macOnline ? (
+                <>
+                  <span className="font-bold text-emerald-900">
+                    Home-Mac Relay Online
+                  </span>
+                  <span className="text-emerald-800">
+                    {" "}
+                    — Upload <strong>1 cart screenshot</strong> (e.g., Swiggy
+                    Instamart) and your Mac automatically fetches live Blinkit
+                    &amp; Zepto prices!
+                  </span>
+                </>
+              ) : relayStatus.configured ? (
+                <>
+                  <span className="font-bold text-amber-900">
+                    Home-Mac Relay Offline
+                  </span>
+                  <span className="text-amber-800">
+                    {" "}
+                    — Enable <em>Listen for Phone Screenshots</em> in your Mac
+                    Chrome extension popup for automatic 1-screenshot 3-app
+                    lookup (or upload screenshots from multiple apps manually).
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="font-bold text-slate-900">
+                    1-Screenshot Auto-Compare Ready for Supabase
+                  </span>
+                  <span className="text-slate-600">
+                    {" "}
+                    — Connect free Supabase in Vercel + turn on your Mac
+                    extension relay to compare all 3 apps from 1 screenshot.
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+          {relayStatus.macOnline && relayStatus.lastSeenSecondsAgo !== null && (
+            <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-800">
+              Mac active {relayStatus.lastSeenSecondsAgo}s ago
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Step 1: Quick-Launch Buttons for Phone */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
-              1. Snap screenshots in Blinkit, Zepto &amp; Swiggy Instamart
+              1. Snap a screenshot of your cart (or search results)
             </h3>
             <p className="text-xs text-slate-500">
-              Works 100% on your phone (including the Swiggy Instamart app!) —
-              no Mac or Chrome extension needed.
+              {relayStatus?.macOnline
+                ? "Build your cart in Swiggy Instamart (or any app), take 1 screenshot, and CartWise will compare all 3 apps automatically."
+                : "Take a screenshot in Blinkit, Zepto, or the Swiggy Instamart app on your phone."}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -439,25 +515,39 @@ export function ScreenshotComparePanel({
 
               <button
                 type="button"
-                disabled={parsing || !hasReadyKey}
+                disabled={parsing || isRelaying || !hasReadyKey}
                 onClick={handleRunCompare}
                 className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {parsing ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Reading Prices from {queued.length} Screenshot
+                    Reading Cart from {queued.length} Screenshot
                     {queued.length === 1 ? "" : "s"}...
+                  </>
+                ) : isRelaying ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Checking Blinkit &amp; Zepto via Mac...
                   </>
                 ) : (
                   <>
                     <Sparkles className="h-4 w-4" />
-                    Extract &amp; Compare ({queued.length} Screenshot
-                    {queued.length === 1 ? "" : "s"})
+                    {queued.length === 1 && relayStatus?.macOnline
+                      ? "Extract Cart & Compare All 3 Apps"
+                      : `Extract & Compare (${queued.length} Screenshot${queued.length === 1 ? "" : "s"})`}
                   </>
                 )}
               </button>
             </div>
+          </div>
+        )}
+
+        {/* Live Relay Progress Banner */}
+        {isRelaying && activeRelayMessage && (
+          <div className="mt-4 flex items-center gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs font-semibold text-indigo-900">
+            <Loader2 className="h-4 w-4 animate-spin text-indigo-600 shrink-0" />
+            <span>{activeRelayMessage}</span>
           </div>
         )}
 
@@ -468,14 +558,17 @@ export function ScreenshotComparePanel({
           </div>
         )}
 
-        {!error && !parsing && lastExtractedCount !== null && lastExtractedCount > 0 && (
-          <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800">
-            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-            Extracted {lastExtractedCount} item
-            {lastExtractedCount === 1 ? "" : "s"}! Scroll down to compare &amp;
-            add to your Shopping List.
-          </div>
-        )}
+        {!error &&
+          !parsing &&
+          !isRelaying &&
+          lastExtractedCount !== null &&
+          lastExtractedCount > 0 && (
+            <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              {activeRelayMessage ||
+                `Extracted ${lastExtractedCount} item${lastExtractedCount === 1 ? "" : "s"}! Scroll down to compare & inspect your cart total.`}
+            </div>
+          )}
 
         {lastSavedAt && (
           <p className="mt-3 text-[11px] text-slate-400">

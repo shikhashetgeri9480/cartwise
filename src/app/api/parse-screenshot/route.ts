@@ -4,6 +4,7 @@ import { matchLiveListings } from "@/lib/liveMatcher";
 import { PLATFORM_ORDER, resolveLocation } from "@/lib/platforms";
 import type {
   CompareResponse,
+  ExtractedCartItem,
   PlatformId,
   PlatformStatus,
   RawLiveListing,
@@ -128,7 +129,9 @@ interface ParseScreenshotBody {
 interface GeminiExtractedItem {
   platform?: string;
   rawTitle?: string;
+  searchQuery?: string;
   packText?: string;
+  quantity?: number;
   sellingPrice?: number;
   mrp?: number;
   inStock?: boolean;
@@ -170,17 +173,19 @@ async function extractFromImageWithGemini(
       : `Detect which Indian quick-commerce app this screenshot is from ("blinkit", "zepto", or "instamart") using visual branding, colors, layout, or UI clues (Blinkit = yellow/green ADD buttons, Zepto = purple/pink/violet branding, Swiggy Instamart = orange/blue Instamart branding).`;
 
   const prompt = [
-    "You are a precision grocery & quick-commerce price extractor.",
+    "You are a precision grocery & quick-commerce cart/product extractor.",
     hintInstruction,
-    "Extract EVERY visible product card or cart line item shown in this screenshot.",
+    "Extract EVERY visible paid product card or cart line item shown in this screenshot (skip ₹0 freebies/samples, coupon banners, and delivery-fee rows).",
     "Rules:",
-    "- rawTitle: exact full product name (include brand and variant like 'Slim Skimmed', 'Toned', 'Full Cream', 'Salted', etc.).",
-    "- packText: exact pack weight/volume/count shown (e.g., '500 ml', '1 L', '1 kg', '12 pcs', '4 x 70 g').",
-    "- sellingPrice: numeric selling price in Indian Rupees (e.g., 42). NEVER use 'SAVE ₹5' or '₹10 OFF' discount amounts or unit prices like '₹8.40/100ml' as the sellingPrice.",
+    "- rawTitle: exact full product name (include brand and variant like 'Slim Skimmed', 'Toned', 'Full Cream', 'Zero Sugar', 'Robusta', etc.).",
+    "- searchQuery: clean concise 2-5 word search query to find this exact item on Blinkit or Zepto (e.g., 'Coca Cola Zero 300ml', 'Robusta Banana', 'Bangalore Blue Grapes', 'Amul Taaza Milk 1L'). Strip marketing pipe symbols and truncated '...' fragments.",
+    "- packText: exact pack weight/volume/count shown (e.g., '500 ml', '1 L', '200 g', '4 pcs', '300 ml').",
+    "- quantity: integer quantity in the cart stepper (e.g., 1, 2, 3); default 1 if not shown.",
+    "- sellingPrice: numeric selling price in Indian Rupees for the line item (e.g., 42). NEVER use 'SAVE ₹5' or '₹10 OFF' discount amounts or unit prices like '₹8.40/100ml' as the sellingPrice.",
     "- mrp: numeric struck-through MRP if shown (otherwise same as sellingPrice).",
     "- inStock: false if marked 'Out of Stock', 'Sold Out', 'Notify Me', or 'Currently Unavailable'; otherwise true.",
     "- etaMinutes: delivery time in minutes if shown on the card or header (integer), otherwise omit.",
-    "- Return ONLY valid JSON matching the schema: { \"detectedPlatform\": \"blinkit\" | \"zepto\" | \"instamart\", \"items\": [ { \"rawTitle\": string, \"packText\": string, \"sellingPrice\": number, \"mrp\": number, \"inStock\": boolean, \"etaMinutes\"?: number } ] }.",
+    "- Return ONLY valid JSON matching the schema: { \"detectedPlatform\": \"blinkit\" | \"zepto\" | \"instamart\", \"items\": [ { \"rawTitle\": string, \"searchQuery\": string, \"packText\": string, \"quantity\": number, \"sellingPrice\": number, \"mrp\": number, \"inStock\": boolean, \"etaMinutes\"?: number } ] }.",
   ].join("\n");
 
   let lastError = "Gemini API request failed";
@@ -270,10 +275,25 @@ async function extractFromImageWithGemini(
           continue;
         }
 
+        const qty =
+          typeof item.quantity === "number" &&
+          Number.isFinite(item.quantity) &&
+          item.quantity >= 1
+            ? Math.min(20, Math.round(item.quantity))
+            : 1;
+
+        const cleanTitle = item.rawTitle.trim();
+        const cleanQuery =
+          typeof item.searchQuery === "string" && item.searchQuery.trim().length >= 2
+            ? item.searchQuery.trim()
+            : cleanTitle.split("|")[0].trim().slice(0, 45);
+
         listings.push({
           platform: itemPlatform,
-          rawTitle: item.rawTitle.trim(),
+          rawTitle: cleanTitle,
+          searchQuery: cleanQuery,
           packText: typeof item.packText === "string" ? item.packText.trim() : "",
+          quantity: qty,
           sellingPrice: item.sellingPrice,
           mrp:
             typeof item.mrp === "number" && item.mrp >= item.sellingPrice
@@ -410,9 +430,28 @@ export async function POST(request: NextRequest) {
       sourceMode: "screenshot",
     };
 
+    const detectedPlatforms = Array.from(
+      new Set(allRawListings.map((l) => l.platform))
+    );
+    const detectedSourcePlatform: PlatformId | null =
+      detectedPlatforms.length === 1 ? detectedPlatforms[0] : null;
+
+    const extractedItems: ExtractedCartItem[] = allRawListings.map((l) => ({
+      rawTitle: l.rawTitle,
+      searchQuery: l.searchQuery || l.rawTitle.slice(0, 45),
+      packText: l.packText || "",
+      quantity: l.quantity ?? 1,
+      sellingPrice: l.sellingPrice,
+      mrp: l.mrp ?? l.sellingPrice,
+      inStock: l.inStock !== false,
+      etaMinutes: l.etaMinutes,
+    }));
+
     return NextResponse.json({
       ...response,
       rawListings: allRawListings,
+      extractedItems,
+      detectedSourcePlatform,
       warnings: errors,
     });
   } catch (err) {

@@ -86,6 +86,41 @@ export interface RawLiveListing {
   etaMinutes?: number;
   deepLink?: string;
   imageUrl?: string;
+  quantity?: number;
+  searchQuery?: string;
+}
+
+export interface ExtractedCartItem {
+  rawTitle: string;
+  searchQuery: string;
+  packText: string;
+  quantity: number;
+  sellingPrice: number;
+  mrp: number;
+  inStock: boolean;
+  etaMinutes?: number;
+}
+
+export interface RelayJobRecord {
+  id: string;
+  status: "pending" | "processing" | "completed" | "failed";
+  source_platform: PlatformId;
+  target_platforms: PlatformId[];
+  pincode: string;
+  extracted_items: ExtractedCartItem[];
+  source_listings: RawLiveListing[];
+  fetched_listings: RawLiveListing[];
+  reports: LivePlatformFetchReport[];
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RelayStatusResponse {
+  configured: boolean;
+  macOnline: boolean;
+  extensionVersion: string | null;
+  lastSeenSecondsAgo: number | null;
 }
 
 export interface LivePlatformFetchReport {

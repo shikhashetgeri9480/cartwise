@@ -23,9 +23,11 @@ import type {
   CartOptimizationResponse,
   ComparedProduct,
   CompareResponse,
+  ExtractedCartItem,
   LivePlatformFetchReport,
   PlatformId,
   RawLiveListing,
+  RelayStatusResponse,
   SortOption,
 } from "@/types/commerce";
 import {
@@ -86,6 +88,18 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
   const [loading, setLoading] = useState(false);
   const [parsingScreenshots, setParsingScreenshots] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Phase 4 (Option 1): Home-Mac Phone Relay state
+  const [relayStatus, setRelayStatus] = useState<RelayStatusResponse | null>(
+    null
+  );
+  const [isRelaying, setIsRelaying] = useState(false);
+  const [activeRelayMessage, setActiveRelayMessage] = useState<string | null>(
+    null
+  );
+  const [relayCartVerdict, setRelayCartVerdict] =
+    useState<CartOptimizationResponse | null>(null);
+  const relayPollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Phase 3: Chrome Extension live bridge state
   const [extensionConnected, setExtensionConnected] = useState(false);
@@ -537,12 +551,186 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
     };
   }, [cartItems, pincode, enabledPlatforms, liveProductRegistry]);
 
+  // Check Home-Mac Relay online status periodically while in Phone Snap mode
+  useEffect(() => {
+    if (sourceMode !== "screenshot") return;
+    let cancelled = false;
+
+    async function checkRelay() {
+      try {
+        const res = await fetch("/api/relay/status");
+        if (!res.ok) return;
+        const json = (await res.json()) as RelayStatusResponse;
+        if (!cancelled) setRelayStatus(json);
+      } catch {
+        // ignore network hiccups
+      }
+    }
+
+    void checkRelay();
+    const timer = setInterval(() => void checkRelay(), 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [sourceMode]);
+
+  // Clean up any active relay job poll on unmount
+  useEffect(() => {
+    return () => {
+      if (relayPollTimerRef.current) {
+        clearInterval(relayPollTimerRef.current);
+      }
+    };
+  }, []);
+
+  async function startRelayComparison(params: {
+    sourcePlatform: PlatformId;
+    extractedItems: ExtractedCartItem[];
+    sourceListings: RawLiveListing[];
+  }) {
+    if (relayPollTimerRef.current) {
+      clearInterval(relayPollTimerRef.current);
+      relayPollTimerRef.current = null;
+    }
+
+    setIsRelaying(true);
+    setRelayCartVerdict(null);
+    setActiveRelayMessage(
+      `Extracted ${params.extractedItems.length} item${params.extractedItems.length === 1 ? "" : "s"} from ${PLATFORM_META[params.sourcePlatform].shortName}. Sending to your Mac to fetch live prices on the other apps...`
+    );
+
+    try {
+      const createRes = await fetch("/api/relay/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sourcePlatform: params.sourcePlatform,
+          pincode,
+          extractedItems: params.extractedItems,
+          sourceListings: params.sourceListings,
+        }),
+      });
+
+      const created = (await createRes.json()) as {
+        jobId?: string;
+        targetPlatforms?: PlatformId[];
+        error?: string;
+      };
+      if (!createRes.ok || !created.jobId) {
+        throw new Error(created.error || "Could not start Home-Mac relay job.");
+      }
+
+      const jobId = created.jobId;
+      const targetNames = (created.targetPlatforms ?? ["blinkit", "zepto"])
+        .map((p) => PLATFORM_META[p].shortName)
+        .join(" & ");
+
+      setActiveRelayMessage(
+        `Your Mac is fetching live ${targetNames} prices for ${params.extractedItems.length} cart item${params.extractedItems.length === 1 ? "" : "s"}...`
+      );
+
+      let pollCount = 0;
+      const maxPolls = 40; // up to ~60s total
+
+      relayPollTimerRef.current = setInterval(async () => {
+        pollCount++;
+        try {
+          const pollRes = await fetch(`/api/relay/jobs/${jobId}`);
+          if (!pollRes.ok) return;
+          const payload = (await pollRes.json()) as {
+            job: {
+              status: "pending" | "processing" | "completed" | "failed";
+              errorMessage: string | null;
+            };
+            comparison: CompareResponse;
+            cartOptimization: CartOptimizationResponse;
+            autoCartItems: CartItemInput[];
+            rawListings: RawLiveListing[];
+          };
+
+          setScreenshotData(payload.comparison);
+          cacheComparedProducts(payload.comparison.products);
+          setRelayCartVerdict(payload.cartOptimization);
+
+          if (
+            Array.isArray(payload.autoCartItems) &&
+            payload.autoCartItems.length > 0
+          ) {
+            setCartItems(payload.autoCartItems);
+          }
+
+          if (payload.job.status === "completed") {
+            if (relayPollTimerRef.current) {
+              clearInterval(relayPollTimerRef.current);
+              relayPollTimerRef.current = null;
+            }
+            setIsRelaying(false);
+            setActiveRelayMessage(
+              `Done! Compared all ${payload.comparison.products.length} cart items across Blinkit, Zepto & Swiggy Instamart.`
+            );
+            setLastScreenshotRaw(payload.rawListings);
+
+            const nextBook: SavedPriceBook = {
+              rawListings: payload.rawListings.slice(-150),
+              savedAt: new Date().toISOString(),
+            };
+            setPriceBook(nextBook);
+            try {
+              window.localStorage.setItem(
+                STORAGE_PRICE_BOOK_KEY,
+                JSON.stringify(nextBook)
+              );
+            } catch {
+              // ignore
+            }
+
+            setTimeout(() => {
+              resultsSectionRef.current?.scrollIntoView({
+                behavior: "smooth",
+                block: "start",
+              });
+            }, 120);
+          } else if (payload.job.status === "failed") {
+            if (relayPollTimerRef.current) {
+              clearInterval(relayPollTimerRef.current);
+              relayPollTimerRef.current = null;
+            }
+            setIsRelaying(false);
+            setError(
+              payload.job.errorMessage ||
+                "Home-Mac relay encountered an error while fetching prices."
+            );
+          } else if (pollCount >= maxPolls) {
+            if (relayPollTimerRef.current) {
+              clearInterval(relayPollTimerRef.current);
+              relayPollTimerRef.current = null;
+            }
+            setIsRelaying(false);
+            setError(
+              "Timed out waiting for your Mac Chrome extension. Make sure Chrome is open on your Mac with Phone Relay enabled."
+            );
+          }
+        } catch {
+          // keep polling briefly on transient mobile network blip
+        }
+      }, 1500);
+    } catch (err) {
+      setIsRelaying(false);
+      setError(
+        err instanceof Error ? err.message : "Failed to start relay comparison."
+      );
+    }
+  }
+
   async function handleCompareScreenshots(
     images: Array<{ dataUrl: string; platformHint: PlatformId | "auto" }>,
     clientApiKey?: string
   ) {
     setParsingScreenshots(true);
     setError(null);
+    setActiveRelayMessage(null);
+    setRelayCartVerdict(null);
     try {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
@@ -566,6 +754,8 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
       const json = (await res.json()) as CompareResponse & {
         error?: string;
         rawListings?: RawLiveListing[];
+        extractedItems?: ExtractedCartItem[];
+        detectedSourcePlatform?: PlatformId | null;
       };
 
       if (!res.ok || json.error) {
@@ -575,47 +765,70 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
       const extractedRaw = Array.isArray(json.rawListings)
         ? json.rawListings
         : [];
+      const extractedItems = Array.isArray(json.extractedItems)
+        ? json.extractedItems
+        : [];
 
-      // Merge newly extracted items with existing screenshot/price-book items so uploading
-      // Instamart first and Zepto/Blinkit next compares them side-by-side immediately!
-      if (extractedRaw.length > 0) {
-        const mergedMap = new Map<string, RawLiveListing>();
-        for (const item of lastScreenshotRaw) {
-          const key = `${item.platform}|${item.rawTitle.toLowerCase()}|${(item.packText ?? "").toLowerCase()}`;
-          mergedMap.set(key, item);
-        }
-        for (const item of extractedRaw) {
-          const key = `${item.platform}|${item.rawTitle.toLowerCase()}|${(item.packText ?? "").toLowerCase()}`;
-          mergedMap.set(key, item);
-        }
-        const combinedRaw = Array.from(mergedMap.values()).slice(-150);
-        setLastScreenshotRaw(combinedRaw);
-
-        const nextBook: SavedPriceBook = {
-          rawListings: combinedRaw,
-          savedAt: new Date().toISOString(),
-        };
-        setPriceBook(nextBook);
-        try {
-          window.localStorage.setItem(
-            STORAGE_PRICE_BOOK_KEY,
-            JSON.stringify(nextBook)
-          );
-        } catch {
-          // ignore quota errors
-        }
-
-        setTimeout(() => {
-          resultsSectionRef.current?.scrollIntoView({
-            behavior: "smooth",
-            block: "start",
-          });
-        }, 120);
-      } else {
+      if (extractedRaw.length === 0) {
         setError(
           "No product cards with prices were detected in the screenshot. Try a clearer screenshot of product cards or your cart."
         );
+        return;
       }
+
+      // If 1 single-app screenshot was uploaded AND Home-Mac Relay is online,
+      // automatically trigger live lookup on Blinkit & Zepto so 1 screenshot compares all 3 apps!
+      if (
+        images.length === 1 &&
+        json.detectedSourcePlatform &&
+        extractedItems.length > 0 &&
+        relayStatus?.configured &&
+        relayStatus?.macOnline
+      ) {
+        setScreenshotData(json);
+        cacheComparedProducts(json.products);
+        setParsingScreenshots(false);
+        await startRelayComparison({
+          sourcePlatform: json.detectedSourcePlatform,
+          extractedItems,
+          sourceListings: extractedRaw,
+        });
+        return;
+      }
+
+      // Otherwise merge newly extracted items with existing screenshot/price-book items
+      const mergedMap = new Map<string, RawLiveListing>();
+      for (const item of lastScreenshotRaw) {
+        const key = `${item.platform}|${item.rawTitle.toLowerCase()}|${(item.packText ?? "").toLowerCase()}`;
+        mergedMap.set(key, item);
+      }
+      for (const item of extractedRaw) {
+        const key = `${item.platform}|${item.rawTitle.toLowerCase()}|${(item.packText ?? "").toLowerCase()}`;
+        mergedMap.set(key, item);
+      }
+      const combinedRaw = Array.from(mergedMap.values()).slice(-150);
+      setLastScreenshotRaw(combinedRaw);
+
+      const nextBook: SavedPriceBook = {
+        rawListings: combinedRaw,
+        savedAt: new Date().toISOString(),
+      };
+      setPriceBook(nextBook);
+      try {
+        window.localStorage.setItem(
+          STORAGE_PRICE_BOOK_KEY,
+          JSON.stringify(nextBook)
+        );
+      } catch {
+        // ignore quota errors
+      }
+
+      setTimeout(() => {
+        resultsSectionRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+      }, 120);
     } catch (err) {
       setError(
         err instanceof Error
@@ -1113,12 +1326,44 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
             lastExtractedCount={
               screenshotData ? screenshotData.products.length : null
             }
+            relayStatus={relayStatus}
+            activeRelayMessage={activeRelayMessage}
+            isRelaying={isRelaying}
             savedPriceBookCount={priceBook.rawListings.length}
             lastSavedAt={priceBook.savedAt || null}
             onCompareScreenshots={handleCompareScreenshots}
             onLoadPriceBook={handleLoadPriceBook}
             onClearPriceBook={handleClearPriceBook}
           />
+        )}
+
+        {/* Instant Full-Cart Verdict Banner from 1-Screenshot 3-App Relay */}
+        {sourceMode === "screenshot" && relayCartVerdict && (
+          <section className="mt-5 rounded-2xl bg-gradient-to-r from-emerald-800 via-teal-900 to-slate-900 p-5 text-white shadow-md">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-semibold text-emerald-100">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  3-App Full-Cart Verdict ({relayCartVerdict.requestedItems}{" "}
+                  item{relayCartVerdict.requestedItems === 1 ? "" : "s"})
+                </div>
+                <h2 className="mt-2 text-lg font-extrabold tracking-tight sm:text-2xl">
+                  {relayCartVerdict.recommendation.headline}
+                </h2>
+                <p className="mt-1 text-xs text-white/85 sm:text-sm">
+                  {relayCartVerdict.recommendation.explanation}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCartOpen(true)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-slate-900 shadow-sm hover:bg-emerald-50"
+              >
+                Full Fee Breakdown
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </section>
         )}
 
         {sourceMode === "live" && (

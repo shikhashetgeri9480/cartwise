@@ -583,5 +583,252 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "CARTWISE_RELAY_SYNC_CONFIG") {
+    syncRelayLoopFromStorage().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
+  if (message.type === "CARTWISE_RELAY_POLL_NOW") {
+    pollRelayOnce()
+      .then((res) => sendResponse(res))
+      .catch((err) =>
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      );
+    return true;
+  }
+
   return false;
 });
+
+// ============================================================================
+// Phase 4 (Option 1): Home-Mac Phone Relay Worker
+// Listens for 1-screenshot cart jobs sent from your phone via Vercel/Supabase,
+// automatically fetches live Blinkit & Zepto prices, and streams them back.
+// ============================================================================
+
+const RELAY_EXTENSION_VERSION = "2.0.0";
+const DEFAULT_RELAY_URL = "https://cartwise-mauve.vercel.app";
+const RELAY_ALARM_NAME = "cartwise_phone_relay_keepalive";
+let relayLoopTimer = null;
+let relayJobInFlight = false;
+
+async function getRelayConfig() {
+  const stored = await chrome.storage.local.get([
+    "relayEnabled",
+    "relayBaseUrl",
+    "relaySecret",
+  ]);
+  return {
+    enabled: Boolean(stored.relayEnabled),
+    baseUrl: (stored.relayBaseUrl || DEFAULT_RELAY_URL).replace(/\/+$/, ""),
+    secret: (stored.relaySecret || "").trim(),
+  };
+}
+
+async function setRelayState(patch) {
+  await chrome.storage.local.set(patch);
+}
+
+async function relayPost(baseUrl, secret, path, body) {
+  const headers = { "Content-Type": "application/json" };
+  if (secret) headers["x-relay-secret"] = secret;
+
+  const res = await fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Relay HTTP ${res.status}`);
+  }
+  return data;
+}
+
+async function processRelayJob(job, config) {
+  const items = Array.isArray(job.extractedItems)
+    ? job.extractedItems.slice(0, 6)
+    : [];
+  const targetPlatforms =
+    Array.isArray(job.targetPlatforms) && job.targetPlatforms.length > 0
+      ? job.targetPlatforms
+      : ["blinkit", "zepto"];
+
+  const allFetchedListings = [];
+  const latestReportsByPlatform = {};
+
+  await setRelayState({
+    relayStatus: `Fetching ${items.length} cart item${items.length === 1 ? "" : "s"} from phone...`,
+  });
+
+  try {
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx];
+      const searchQuery = (item.searchQuery || item.rawTitle || "").trim();
+      if (!searchQuery) continue;
+
+      await setRelayState({
+        relayStatus: `Item ${idx + 1}/${items.length}: "${searchQuery}"`,
+      });
+
+      const results = await Promise.all(
+        targetPlatforms.map((platform) =>
+          fetchPlatformLive(platform, searchQuery, true, null, `relay_${job.id}_${idx}`)
+        )
+      );
+
+      for (const res of results) {
+        if (Array.isArray(res.listings)) {
+          // Keep top 8 most relevant results per item/platform to keep payload fast & clean
+          allFetchedListings.push(...res.listings.slice(0, 8));
+        }
+        if (res.report?.platform) {
+          const prev = latestReportsByPlatform[res.report.platform];
+          latestReportsByPlatform[res.report.platform] = {
+            ...res.report,
+            resultCount:
+              (prev?.resultCount ?? 0) + (res.report.resultCount ?? 0),
+          };
+        }
+      }
+
+      // Push progressive update back to Vercel/Supabase so the phone updates item-by-item!
+      await relayPost(config.baseUrl, config.secret, "/api/relay/complete", {
+        jobId: job.id,
+        status: idx === items.length - 1 ? "completed" : "processing",
+        fetchedListings: allFetchedListings,
+        reports: Object.values(latestReportsByPlatform),
+        extensionVersion: RELAY_EXTENSION_VERSION,
+      });
+    }
+
+    if (items.length === 0) {
+      await relayPost(config.baseUrl, config.secret, "/api/relay/complete", {
+        jobId: job.id,
+        status: "completed",
+        fetchedListings: [],
+        reports: [],
+        extensionVersion: RELAY_EXTENSION_VERSION,
+      });
+    }
+
+    await setRelayState({
+      relayStatus: "Online — Listening for phone screenshots",
+      lastJobSummary: `Completed ${items.length} item${items.length === 1 ? "" : "s"} (${allFetchedListings.length} live prices) at ${new Date().toLocaleTimeString()}`,
+      lastRelayError: "",
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await setRelayState({
+      relayStatus: "Online — Last job had an error",
+      lastRelayError: message,
+    });
+    try {
+      await relayPost(config.baseUrl, config.secret, "/api/relay/complete", {
+        jobId: job.id,
+        status: "failed",
+        fetchedListings: allFetchedListings,
+        reports: Object.values(latestReportsByPlatform),
+        errorMessage: message,
+        extensionVersion: RELAY_EXTENSION_VERSION,
+      });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function pollRelayOnce() {
+  const config = await getRelayConfig();
+  if (!config.enabled) {
+    await setRelayState({ relayStatus: "Paused" });
+    return { ok: true, skipped: true };
+  }
+  if (relayJobInFlight) {
+    return { ok: true, busy: true };
+  }
+
+  try {
+    const data = await relayPost(
+      config.baseUrl,
+      config.secret,
+      "/api/relay/poll",
+      { extensionVersion: RELAY_EXTENSION_VERSION }
+    );
+
+    if (data.configured === false) {
+      await setRelayState({
+        relayStatus: "Waiting for Supabase setup in Vercel",
+        lastRelayError: "Add SUPABASE_URL & SUPABASE_SERVICE_ROLE_KEY in Vercel.",
+        lastHeartbeatAt: new Date().toISOString(),
+      });
+      return { ok: true, configured: false };
+    }
+
+    await setRelayState({
+      relayStatus: "Online — Listening for phone screenshots",
+      lastHeartbeatAt: new Date().toISOString(),
+      lastRelayError: "",
+    });
+
+    if (data.job) {
+      relayJobInFlight = true;
+      try {
+        await processRelayJob(data.job, config);
+      } finally {
+        relayJobInFlight = false;
+      }
+    }
+
+    return { ok: true, hasJob: Boolean(data.job) };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await setRelayState({
+      relayStatus: "Connection error",
+      lastRelayError: message,
+    });
+    return { ok: false, error: message };
+  }
+}
+
+async function syncRelayLoopFromStorage() {
+  const config = await getRelayConfig();
+  if (relayLoopTimer) {
+    clearInterval(relayLoopTimer);
+    relayLoopTimer = null;
+  }
+
+  if (!config.enabled) {
+    chrome.alarms.clear(RELAY_ALARM_NAME);
+    await setRelayState({ relayStatus: "Paused", lastRelayError: "" });
+    return;
+  }
+
+  // Keep MV3 service worker waking regularly + fast 5s polling while awake
+  chrome.alarms.create(RELAY_ALARM_NAME, { periodInMinutes: 1 });
+  void pollRelayOnce();
+  relayLoopTimer = setInterval(() => {
+    void pollRelayOnce();
+  }, 5000);
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === RELAY_ALARM_NAME) {
+    void syncRelayLoopFromStorage();
+  }
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void syncRelayLoopFromStorage();
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  void syncRelayLoopFromStorage();
+});
+
+// Kick off on service worker wake
+void syncRelayLoopFromStorage();
+
