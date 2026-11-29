@@ -735,8 +735,9 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
-      if (clientApiKey) {
-        headers["x-gemini-api-key"] = clientApiKey;
+      const cleanKey = clientApiKey?.replace(/[^\x21-\x7E]/g, "").trim();
+      if (cleanKey) {
+        headers["x-gemini-api-key"] = cleanKey;
       }
 
       const res = await fetch("/api/parse-screenshot", {
@@ -751,15 +752,26 @@ export function CartWiseApp({ initialData }: CartWiseAppProps) {
         }),
       });
 
-      const json = (await res.json()) as CompareResponse & {
+      const responseText = await res.text();
+      let json: (CompareResponse & {
         error?: string;
         rawListings?: RawLiveListing[];
         extractedItems?: ExtractedCartItem[];
         detectedSourcePlatform?: PlatformId | null;
-      };
+      }) | null = null;
 
-      if (!res.ok || json.error) {
-        throw new Error(json.error || `Screenshot parse failed (${res.status})`);
+      try {
+        json = JSON.parse(responseText);
+      } catch {
+        throw new Error(
+          `Server returned non-JSON (${res.status}): ${responseText.slice(0, 140) || "empty response — please try again."}`
+        );
+      }
+
+      if (!res.ok || !json || json.error) {
+        throw new Error(
+          json?.error || `Screenshot parse failed (${res.status})`
+        );
       }
 
       const extractedRaw = Array.isArray(json.rawListings)

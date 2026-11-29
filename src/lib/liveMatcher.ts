@@ -231,16 +231,16 @@ function inferEmoji(text: string): string {
   if (/\brice\b|\bbasmati\b/.test(lower)) return "🍚";
   if (/\boil\b/.test(lower)) return "🌻";
   if (/\bdal\b|\blentil/.test(lower)) return "🫘";
-  if (/\bsalt\b|\bsugar\b|\bspice|\bmasala\b/.test(lower)) return "🧂";
-  if (/\bonion\b|\bpyaz\b/.test(lower)) return "🧅";
-  if (/\btomato\b|\btamatar\b/.test(lower)) return "🍅";
-  if (/\bpotato\b|\baloo\b/.test(lower)) return "🥔";
-  if (/\bbanana\b|\bapple\b|\bmango\b|\bfruit/.test(lower)) return "🍎";
+  if (/\bcoke\b|\bcola\b|\bpepsi\b|\bjuice\b|\bsoda\b|\bsprite\b/.test(lower)) return "🥤";
   if (/\bcoffee\b|\bnescafe\b|\bbru\b/.test(lower)) return "☕";
   if (/\btea\b|\bchai\b/.test(lower)) return "🫖";
   if (/\bnoodle|\bmaggi\b|\bpasta\b/.test(lower)) return "🍜";
   if (/\bchips\b|\blays\b|\bsnack|\bbiscuit|\bcookie/.test(lower)) return "🍪";
-  if (/\bcoke\b|\bcola\b|\bpepsi\b|\bjuice\b|\bsoda\b/.test(lower)) return "🥤";
+  if (/\bsalt\b|\bsugar\b|\bspice|\bmasala\b/.test(lower)) return "🧂";
+  if (/\bonion\b|\bpyaz\b/.test(lower)) return "🧅";
+  if (/\btomato\b|\btamatar\b/.test(lower)) return "🍅";
+  if (/\bpotato\b|\baloo\b/.test(lower)) return "🥔";
+  if (/\bbanana\b|\bapple\b|\bmango\b|\bgrapes?\b|\bavocado\b|\bdragon\b|\bfruit/.test(lower)) return "🍎";
   if (/\bdetergent\b|\bsurf\b|\bsoap\b|\bdishwash\b|\bvim\b/.test(lower)) return "🧺";
   return "🛒";
 }

@@ -63,7 +63,7 @@ async function compressImageFile(file: File): Promise<string> {
       const img = new Image();
       img.onerror = () => resolve(src);
       img.onload = () => {
-        const maxWidth = 1280;
+        const maxWidth = 1024;
         const scale = img.width > maxWidth ? maxWidth / img.width : 1;
         const width = Math.round(img.width * scale);
         const height = Math.round(img.height * scale);
@@ -77,7 +77,7 @@ async function compressImageFile(file: File): Promise<string> {
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL("image/jpeg", 0.82));
+        resolve(canvas.toDataURL("image/jpeg", 0.78));
       };
       img.src = src;
     };

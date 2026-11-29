@@ -6,7 +6,13 @@ import type {
   RelayJobRecord,
 } from "@/types/commerce";
 
-const SUPABASE_URL = () => (process.env.SUPABASE_URL || "").replace(/\/+$/, "");
+const SUPABASE_URL = () => {
+  const raw = (process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
+  if (!raw) return "";
+  return raw.startsWith("http://") || raw.startsWith("https://")
+    ? raw
+    : `https://${raw}`;
+};
 const SUPABASE_KEY = () => (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
 
 export function isSupabaseRelayConfigured(): boolean {
